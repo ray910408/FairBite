@@ -25,26 +25,27 @@ type querier interface {
 }
 
 type RoomRow struct {
-	ID            string
-	HostID        string
-	Status        string
-	CenterLat     float64
-	CenterLng     float64
-	HasLocation   bool // false = 發起時沒帶出發點、房主還沒選（center_* 讀成 0）
-	Exploration   string
-	MealTime      *time.Time // NULL = 馬上出發（spec §4）
-	CuisineFilter bool
-	DrawVersion   int64
-	SearchVersion int64
+	ID                  string
+	HostID              string
+	Status              string
+	CenterLat           float64
+	CenterLng           float64
+	HasLocation         bool // false = 發起時沒帶出發點、房主還沒選（center_* 讀成 0）
+	Exploration         string
+	MealTime            *time.Time // NULL = 馬上出發（spec §4）
+	CuisineFilter       bool
+	AccessibilityFilter bool
+	DrawVersion         int64
+	SearchVersion       int64
 }
 
 // roomColumns 與 scanRoom 成對：每個讀出整列 RoomRow 的查詢都用這份欄位清單，
 // RoomRow 加欄位時只改這兩處，不會有哪個查詢漏改而默默讀到零值。
-const roomColumns = `id, host_id, status, coalesce(center_lat, 0), coalesce(center_lng, 0), has_location, exploration, meal_time, cuisine_filter, draw_version, search_version`
+const roomColumns = `id, host_id, status, coalesce(center_lat, 0), coalesce(center_lng, 0), has_location, exploration, meal_time, cuisine_filter, accessibility_filter, draw_version, search_version`
 
 func scanRoom(row pgx.Row) (RoomRow, error) {
 	var r RoomRow
-	err := row.Scan(&r.ID, &r.HostID, &r.Status, &r.CenterLat, &r.CenterLng, &r.HasLocation, &r.Exploration, &r.MealTime, &r.CuisineFilter, &r.DrawVersion, &r.SearchVersion)
+	err := row.Scan(&r.ID, &r.HostID, &r.Status, &r.CenterLat, &r.CenterLng, &r.HasLocation, &r.Exploration, &r.MealTime, &r.CuisineFilter, &r.AccessibilityFilter, &r.DrawVersion, &r.SearchVersion)
 	return r, err
 }
 
@@ -279,16 +280,17 @@ func UpsertRestaurants(ctx context.Context, tx pgx.Tx, rs []Restaurant, source s
 		tags, _ := json.Marshal(rs[i].CuisineTags)
 		hours, _ := json.Marshal(rs[i].Hours)
 		b.Queue(`
-			insert into restaurants (place_id, name, primary_type, cuisine_tags, price_level, lat, lng, address, opening_hours, rating, source, time_zone, fetched_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, nullif($12, ''), now())
+			insert into restaurants (place_id, name, primary_type, cuisine_tags, price_level, lat, lng, address, opening_hours, rating, source, time_zone, wheelchair_entrance, fetched_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, nullif($12, ''), $13, now())
 			on conflict (place_id) do update set
 			  name = excluded.name, primary_type = excluded.primary_type, cuisine_tags = excluded.cuisine_tags,
 			  price_level = excluded.price_level, lat = excluded.lat, lng = excluded.lng,
 			  address = excluded.address, opening_hours = excluded.opening_hours,
-			  rating = excluded.rating, source = excluded.source, time_zone = coalesce(excluded.time_zone, restaurants.time_zone), fetched_at = now()
+			  rating = excluded.rating, source = excluded.source, time_zone = coalesce(excluded.time_zone, restaurants.time_zone),
+			  wheelchair_entrance = excluded.wheelchair_entrance, fetched_at = now()
 			returning id`,
 			rs[i].PlaceID, rs[i].Name, rs[i].PrimaryType, tags, rs[i].PriceLevel, rs[i].Lat, rs[i].Lng,
-			rs[i].Address, hours, rs[i].Rating, source, rs[i].TimeZone).QueryRow(func(row pgx.Row) error {
+			rs[i].Address, hours, rs[i].Rating, source, rs[i].TimeZone, rs[i].WheelchairEntrance).QueryRow(func(row pgx.Row) error {
 			if err := row.Scan(&rs[i].ID); err != nil {
 				return fmt.Errorf("upsert %s: %w", rs[i].PlaceID, err)
 			}
@@ -319,7 +321,7 @@ func StaleOutRestaurants(ctx context.Context, q querier, placeIDs []string) erro
 func LoadCachedRestaurants(ctx context.Context, q querier, lat, lng float64, radiusM int, excludeMock bool) ([]Restaurant, error) {
 	query := `
 		select id, place_id, name, primary_type, cuisine_tags, price_level, lat, lng, address, opening_hours, coalesce(rating, 0),
-		       coalesce(time_zone, '')
+		       coalesce(time_zone, ''), wheelchair_entrance
 		from restaurants where fetched_at > now() - interval '30 days'`
 	if excludeMock {
 		query += ` and source = 'google'`
@@ -337,7 +339,7 @@ func LoadCachedRestaurants(ctx context.Context, q querier, lat, lng float64, rad
 		var tags, hours []byte
 		var primaryType pgtype.Text
 		if err := rows.Scan(&r.ID, &r.PlaceID, &r.Name, &primaryType, &tags, &r.PriceLevel,
-			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &r.TimeZone); err != nil {
+			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &r.TimeZone, &r.WheelchairEntrance); err != nil {
 			return nil, err
 		}
 		// 升級前資料沒有 primary_type；未知資格一律 fail-closed。正常舊餐廳會在下次成功搜尋時重新入庫。
@@ -421,7 +423,7 @@ func LoadRoomRestaurants(ctx context.Context, q querier, roomID string) ([]Resta
 	rows, err := q.Query(ctx, `
 		select r.id, r.place_id, r.name, r.cuisine_tags, r.price_level,
 		       r.lat, r.lng, r.address, r.opening_hours, coalesce(r.rating, 0), rc.exposure_counted, rc.query_matches,
-		       coalesce(r.time_zone, '')
+		       coalesce(r.time_zone, ''), r.wheelchair_entrance
 		from room_candidates rc join restaurants r on r.id = rc.restaurant_id
 		where rc.room_id = $1 order by rc.restaurant_id`, roomID)
 	if err != nil {
@@ -433,7 +435,7 @@ func LoadRoomRestaurants(ctx context.Context, q querier, roomID string) ([]Resta
 		var tags, hours []byte
 		var counted bool
 		if err := row.Scan(&r.ID, &r.PlaceID, &r.Name, &tags, &r.PriceLevel,
-			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &counted, &r.QueryMatches, &r.TimeZone); err != nil {
+			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &counted, &r.QueryMatches, &r.TimeZone, &r.WheelchairEntrance); err != nil {
 			return r, err
 		}
 		if err := json.Unmarshal(tags, &r.CuisineTags); err != nil {

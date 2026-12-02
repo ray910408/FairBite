@@ -14,9 +14,9 @@ func daily(spans ...[2]int) OpeningHours {
 // 把已知事實刪掉只會讓無 API key 的本機模式勾「台式」選不到店（PR #18 codex review）。
 var mockRestaurants = []Restaurant{
 	{PlaceID: "mock-001", Name: "阿宗麵線", PrimaryType: "noodle_shop", CuisineTags: []string{"taiwanese", "noodle"}, PriceLevel: 0, Lat: 25.0466, Lng: 121.5076, Address: "萬華區峨眉街8-1號", Hours: daily([2]int{660, 1350}), Rating: 4.4},
-	{PlaceID: "mock-002", Name: "一蘭拉麵", PrimaryType: "ramen_restaurant", CuisineTags: []string{"japanese", "ramen"}, PriceLevel: 2, Lat: 25.0455, Lng: 121.5170, Address: "中正區忠孝西路一段", Hours: daily([2]int{0, 1440}), Rating: 4.2},
-	{PlaceID: "mock-003", Name: "金峰滷肉飯", PrimaryType: "restaurant", CuisineTags: []string{"taiwanese"}, PriceLevel: 0, Lat: 25.0440, Lng: 121.5130, Address: "中正區羅斯福路一段", Hours: daily([2]int{480, 1230}), Rating: 4.3},
-	{PlaceID: "mock-004", Name: "添好運", PrimaryType: "dim_sum_restaurant", CuisineTags: []string{"cantonese"}, PriceLevel: 2, Lat: 25.0460, Lng: 121.5175, Address: "中正區忠孝西路一段36號", Hours: daily([2]int{600, 1290}), Rating: 4.1},
+	{PlaceID: "mock-002", Name: "一蘭拉麵", PrimaryType: "ramen_restaurant", CuisineTags: []string{"japanese", "ramen"}, PriceLevel: 2, Lat: 25.0455, Lng: 121.5170, Address: "中正區忠孝西路一段", Hours: daily([2]int{0, 1440}), Rating: 4.2, WheelchairEntrance: new(true)},
+	{PlaceID: "mock-003", Name: "金峰滷肉飯", PrimaryType: "restaurant", CuisineTags: []string{"taiwanese"}, PriceLevel: 0, Lat: 25.0440, Lng: 121.5130, Address: "中正區羅斯福路一段", Hours: daily([2]int{480, 1230}), Rating: 4.3, WheelchairEntrance: new(false)},
+	{PlaceID: "mock-004", Name: "添好運", PrimaryType: "dim_sum_restaurant", CuisineTags: []string{"cantonese"}, PriceLevel: 2, Lat: 25.0460, Lng: 121.5175, Address: "中正區忠孝西路一段36號", Hours: daily([2]int{600, 1290}), Rating: 4.1, WheelchairEntrance: new(true)},
 	{PlaceID: "mock-005", Name: "韓雞屋", PrimaryType: "korean_restaurant", CuisineTags: []string{"korean", "fried_chicken"}, PriceLevel: 2, Lat: 25.0495, Lng: 121.5210, Address: "中山區南京西路", Hours: daily([2]int{660, 1320}), Rating: 4.0},
 	{PlaceID: "mock-006", Name: "慕里諾牛排館", PrimaryType: "steak_house", CuisineTags: []string{"western"}, PriceLevel: 4, Lat: 25.0500, Lng: 121.5150, Address: "大同區承德路一段", Hours: daily([2]int{690, 1260}), Rating: 4.5},
 	{PlaceID: "mock-007", Name: "春天素食", PrimaryType: "vegetarian_restaurant", CuisineTags: []string{"vegetarian_friendly", "taiwanese"}, PriceLevel: 3, Lat: 25.0470, Lng: 121.5230, Address: "中正區忠孝東路一段", Hours: daily([2]int{690, 1230}), Rating: 4.2},

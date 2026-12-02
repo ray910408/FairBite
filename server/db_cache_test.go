@@ -65,6 +65,49 @@ func TestCachedRestaurantsPersistAndFilterPrimaryType(t *testing.T) {
 	}
 }
 
+// 未知（NULL）與「否」（false）必須分開落盤：過濾只排除 false，混在一起會刷掉沒資料的店。
+// 重抓時 Google 沒再給就回到未知，不沿用舊值（不同於 time_zone）。
+func TestWheelchairEntranceRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pool := newTestPool(t, ctx)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+
+	in := []Restaurant{
+		{PlaceID: "wheelchair-yes", Name: "有坡道", PrimaryType: "restaurant", Lat: 0.3, Lng: 0.3, WheelchairEntrance: new(true)},
+		{PlaceID: "wheelchair-no", Name: "有台階", PrimaryType: "restaurant", Lat: 0.3, Lng: 0.3, WheelchairEntrance: new(false)},
+		{PlaceID: "wheelchair-unknown", Name: "沒資料", PrimaryType: "restaurant", Lat: 0.3, Lng: 0.3},
+	}
+	load := func() map[string]string {
+		t.Helper()
+		cached, err := LoadCachedRestaurants(ctx, tx, 0.3, 0.3, 10, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, r := range cached {
+			got[r.PlaceID] = fmtBoolPtr(r.WheelchairEntrance)
+		}
+		return got
+	}
+	if _, err := UpsertRestaurants(ctx, tx, in, "google"); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(); got["wheelchair-yes"] != "true" || got["wheelchair-no"] != "false" || got["wheelchair-unknown"] != "nil" {
+		t.Fatalf("round trip = %v", got)
+	}
+	in[1].WheelchairEntrance = nil
+	if _, err := UpsertRestaurants(ctx, tx, in[1:2], "google"); err != nil {
+		t.Fatal(err)
+	}
+	if got := load()["wheelchair-no"]; got != "nil" {
+		t.Fatalf("refetch without the field = %s, want nil", got)
+	}
+}
+
 // 批次 upsert 的回傳 ID 要逐列對上 DB：callback 寫錯 slot、漏掛 QueryRow 都會在這裡現形。
 // 第二次走 on conflict 分支，ID 必須沿用；nil CuisineTags 必須落成 []。
 func TestUpsertRestaurantsReturnsEachRowID(t *testing.T) {

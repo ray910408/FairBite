@@ -34,10 +34,10 @@ export function useRoom(roomId: string) {
       // 欄位得寫明：select('*') 會展開成全欄位，撞上 0015 的欄級 grant（center_* 只給
       // service role）會整包 permission denied
       supabase.from('rooms')
-        .select('id, code, host_id, status, exploration, meal_time, cuisine_filter, draw_version, search_version, has_location').eq('id', roomId).single(),
+        .select('id, code, host_id, status, exploration, meal_time, cuisine_filter, accessibility_filter, draw_version, search_version, has_location').eq('id', roomId).single(),
       supabase.from('room_members').select('*, profiles(display_name)').eq('room_id', roomId),
       supabase.from('room_candidates')
-        .select('*, restaurants(name, address, lat, lng, place_id, source, rating, price_level, cuisine_tags)').eq('room_id', roomId)
+        .select('*, restaurants(name, address, lat, lng, place_id, source, rating, price_level, cuisine_tags, wheelchair_entrance)').eq('room_id', roomId)
         .order('restaurant_id'),
       supabase.from('draws').select('*').eq('room_id', roomId)
         .order('version', { ascending: false }).limit(1).maybeSingle(),

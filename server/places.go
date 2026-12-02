@@ -89,6 +89,8 @@ type Restaurant struct {
 	Hours       OpeningHours
 	TimeZone    string // IANA（Places timeZone.id）；"" = 未知，營業判定沿用 APP_TZ
 	Rating      float64
+	// WheelchairEntrance：Google accessibilityOptions；nil = 未知（台灣約一半沒給），不是「否」。
+	WheelchairEntrance *bool
 	// Closed 是 transient provider 訊號；UpsertRestaurants 不會持久化。
 	Closed bool
 	// QueryMatches 是 transient 檢索訊號（查詢命中，CONTEXT.md）：本次搜尋哪些菜系查詢

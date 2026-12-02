@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1085,6 +1086,42 @@ func TestCuisineFilterAndQueryMatches(t *testing.T) {
 				if r.PlaceID == noodle.PlaceID && hasTag(r.CuisineTags, "taiwanese") {
 					t.Fatal("room query evidence must not become canonical tag")
 				}
+			}
+		})
+	}
+}
+
+// 未知（nil）必須保留：Google 在台灣約一半沒給，把未知當「否」會讓過濾刷掉一半候選。
+func TestAccessibilityFilter(t *testing.T) {
+	m := Member{UserID: "u1", DisplayName: "小明", BudgetMax: 1600, MaxDistanceM: 3000, Transport: "walking"}
+	open := daily([2]int{0, 1440})
+	rs := []Restaurant{
+		{PlaceID: "p-yes", Name: "有坡道", Hours: open, WheelchairEntrance: new(true)},
+		{PlaceID: "p-no", Name: "有台階", Hours: open, WheelchairEntrance: new(false)},
+		{PlaceID: "p-unknown", Name: "沒資料", Hours: open},
+	}
+	for _, tc := range []struct {
+		name     string
+		filter   bool
+		wantKept []string
+	}{
+		{"filter on excludes only explicit false", true, []string{"p-yes", "p-unknown"}},
+		{"filter off keeps everything", false, []string{"p-yes", "p-no", "p-unknown"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Evaluate(EngineInput{Restaurants: rs, Members: []Member{m}, Now: lunchMonday, AccessibilityFilter: tc.filter})
+			var kept []string
+			for _, c := range res.Kept {
+				kept = append(kept, c.Restaurant.PlaceID)
+			}
+			slices.Sort(kept)
+			want := slices.Sorted(slices.Values(tc.wantKept))
+			if !slices.Equal(kept, want) {
+				t.Fatalf("kept=%v, want %v (excluded=%+v)", kept, want, res.Excluded)
+			}
+			if tc.filter && (len(res.Excluded) != 1 || res.Excluded[0].Restaurant.PlaceID != "p-no" ||
+				!hasKind(res.Excluded[0].Kinds, "accessibility") || !strings.Contains(res.Excluded[0].Reason, "無障礙")) {
+				t.Fatalf("excluded=%+v, want p-no with kind accessibility", res.Excluded)
 			}
 		})
 	}

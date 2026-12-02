@@ -24,3 +24,10 @@ test('Google 沒給的評分、價位與沒有中文名的標籤不顯示', () =
     .toEqual(['火鍋'])
   expect(restaurantFacts(r)).toEqual([])
 })
+
+test('入口無障礙只標明確的「有」：false 與沒資料都不顯示', () => {
+  expect(restaurantFacts({ ...r, rating: 4, cuisine_tags: ['ramen'], wheelchair_entrance: true }))
+    .toEqual(['★4.0', '拉麵', '♿ 入口無障礙'])
+  expect(restaurantFacts({ ...r, wheelchair_entrance: false })).toEqual([])
+  expect(restaurantFacts({ ...r, wheelchair_entrance: null })).toEqual([])
+})

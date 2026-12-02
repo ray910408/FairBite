@@ -115,7 +115,7 @@ const SLOW_SEARCH = '搜尋仍在進行；首次使用可能需要約 15 秒。'
 function makeRoom(over: Partial<Room> = {}): Room {
   return {
     id: 'room-1', code: 'ABC123', host_id: HOST, status: 'lobby', exploration: 'balanced',
-    meal_time: null, cuisine_filter: false, draw_version: 4, search_version: 3, has_location: true, ...over,
+    meal_time: null, cuisine_filter: false, accessibility_filter: false, draw_version: 4, search_version: 3, has_location: true, ...over,
   }
 }
 
@@ -768,7 +768,7 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
 
   it('房內三組房間設定的 segmented control 都有至少 44px 的 class', async () => {
     await renderRoom(lobby())
-    for (const label of ['常去的店', '都可以', '多試新店', '馬上出發', '自訂時間', '關閉', '開啟']) {
+    for (const label of ['常去的店', '都可以', '多試新店', '馬上出發', '自訂時間', '關閉', '開啟', '無障礙過濾關閉', '無障礙過濾開啟']) {
       expect(button(label).className).toContain('min-h-11')
     }
   })
@@ -1069,7 +1069,7 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
     await settle()
 
     expect(button('搜尋中…').disabled).toBe(true)
-    for (const label of ['常去的店', '都可以', '多試新店', '馬上出發', '自訂時間', '關閉', '開啟', '日式']) {
+    for (const label of ['常去的店', '都可以', '多試新店', '馬上出發', '自訂時間', '關閉', '開啟', '無障礙過濾關閉', '無障礙過濾開啟', '日式']) {
       expect(button(label).disabled, label).toBe(true)
     }
 
@@ -1142,9 +1142,9 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
     expect(document.body.textContent).toContain('・選店方向：都可以・菜系過濾：關閉')
   })
 
-  it('lobby 房主視角：邀請→用餐時間→探索檔位→地點→我的條件（距離在前）→菜系過濾', async () => {
+  it('lobby 房主視角：邀請→用餐時間→探索檔位→地點→我的條件（距離在前）→菜系過濾→無障礙過濾', async () => {
     await renderRoom(lobby())
-    const order = ['邀請成員', '用餐時間', '選店方向', '調整用餐地點', '我的條件', '菜系過濾']
+    const order = ['邀請成員', '用餐時間', '選店方向', '調整用餐地點', '我的條件', '菜系過濾', '無障礙過濾']
     const headings = [...document.querySelectorAll('h2')].map(h => h.textContent ?? '')
     expect(headings.filter(h => order.includes(h))).toEqual(order)
     const text = document.body.textContent ?? ''
@@ -1169,6 +1169,16 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
     expect(mocks.update).toHaveBeenCalledWith('rooms', { cuisine_filter: true }, { count: 'exact' })
     expect(mocks.eq).toHaveBeenCalledWith('rooms', 'id', 'room-1')
     expect(alertText()).toBe('菜系過濾更新失敗')
+  })
+
+  it('host 點無障礙過濾「開啟」以 count:exact 寫入 accessibility_filter；count 0 時顯示錯誤', async () => {
+    mocks.roomsWrite.mockResolvedValue({ error: null, count: 0 })
+    await renderRoom(lobby())
+    fireEvent.click(button('無障礙過濾開啟'))
+    await settle()
+    expect(mocks.update).toHaveBeenCalledWith('rooms', { accessibility_filter: true }, { count: 'exact' })
+    expect(mocks.eq).toHaveBeenCalledWith('rooms', 'id', 'room-1')
+    expect(alertText()).toBe('無障礙過濾更新失敗')
   })
 
   it('host 點探索檔位鎖定房間 id；count 0 時顯示探索檔位錯誤', async () => {

@@ -28,7 +28,7 @@ import { MemberList } from '../components/MemberList'
 import PrefsSuggestion from '../components/PrefsSuggestion'
 import RelocationPanel from '../components/RelocationPanel'
 import { RoomHeader } from '../components/RoomHeader'
-import { CuisineFilterSetting, ExplorationSetting, MealTimeSetting, RoomSettingsSummary } from '../components/RoomSettings'
+import { AccessibilityFilterSetting, CuisineFilterSetting, ExplorationSetting, MealTimeSetting, RoomSettingsSummary } from '../components/RoomSettings'
 import ShortlistVotePanel from '../components/ShortlistVotePanel'
 import { InviteQRCode } from '../components/InviteQRCode'
 import { Alert, Chevron, Logo, Spinner } from '../components/icons'
@@ -521,6 +521,7 @@ export default function RoomPage() {
           onFlushAvailable={flush => { conditionsFlush.current = flush ?? (async () => false) }}
           onAddCuisinesAvailable={add => { addConditionCuisines.current = add ?? (() => false) }} />}
         {room.status === 'lobby' && isHost && <CuisineFilterSetting room={room} searching={searching} settings={settings} />}
+        {room.status === 'lobby' && isHost && <AccessibilityFilterSetting room={room} searching={searching} settings={settings} />}
         {/* lobby 有兩三個畫面長：搜尋鈕（與誰還沒準備）黏在底部，房主不必捲到最後才看得到 */}
         {room.status === 'lobby' && isHost && (
           <div data-action-bar className={`${ACTION_BAR} space-y-3`}>

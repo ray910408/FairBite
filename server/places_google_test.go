@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -192,6 +193,35 @@ func TestGRestaurantKeepsEmptyCuisineTagsAsNonNilSlice(t *testing.T) {
 	if r.CuisineTags == nil || len(r.CuisineTags) != 0 {
 		t.Fatalf("無 type 命中時 CuisineTags 必須是非 nil 空 slice，got %#v", r.CuisineTags)
 	}
+}
+
+// 缺欄位要保持 nil（未知），不能被 JSON 零值變成 false：過濾只排除明確的 false。
+func TestGRestaurantWheelchairEntrance(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want *bool
+	}{
+		{`{"accessibilityOptions":{"wheelchairAccessibleEntrance":true}}`, new(true)},
+		{`{"accessibilityOptions":{"wheelchairAccessibleEntrance":false,"wheelchairAccessibleSeating":false}}`, new(false)},
+		{`{"accessibilityOptions":{"wheelchairAccessibleParking":false}}`, nil},
+		{`{}`, nil},
+	} {
+		var p gPlace
+		if err := json.Unmarshal([]byte(tc.body), &p); err != nil {
+			t.Fatal(err)
+		}
+		got := gRestaurant(p).WheelchairEntrance
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Errorf("%s: WheelchairEntrance=%v, want %v", tc.body, fmtBoolPtr(got), fmtBoolPtr(tc.want))
+		}
+	}
+}
+
+func fmtBoolPtr(b *bool) string {
+	if b == nil {
+		return "nil"
+	}
+	return fmt.Sprint(*b)
 }
 
 func gServer(t *testing.T, fail1st bool) *httptest.Server {
@@ -1251,9 +1281,11 @@ func TestChineseOnlyRestaurantHasNoTaiwaneseSignalWithoutQueryMatch(t *testing.T
 // 而且 Google 新增貴欄位時不會自己長出來（那正是本輪在拆的反模式）。
 // SKU 對照：https://developers.google.com/maps/billing-and-pricing/sku-details
 // 2026-09-30 加 timeZone：Nearby/Text Search 屬 Pro，低於既有的 Enterprise，不移動計費階。
+// 2026-12-02 加 accessibilityOptions（無障礙過濾）：同屬 Pro，不移動計費階。
 func TestFieldMaskIsPinned(t *testing.T) {
 	const want = "places.id,places.displayName,places.types,places.primaryType,places.priceLevel,places.location," +
-		"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone"
+		"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone," +
+		"places.accessibilityOptions"
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("X-Goog-FieldMask")

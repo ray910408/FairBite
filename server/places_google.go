@@ -212,6 +212,9 @@ type gPlace struct {
 	TimeZone struct {
 		ID string `json:"id"`
 	} `json:"timeZone"`
+	AccessibilityOptions struct {
+		WheelchairAccessibleEntrance *bool `json:"wheelchairAccessibleEntrance"`
+	} `json:"accessibilityOptions"`
 }
 
 func (*googleProvider) Source() string { return "google" }
@@ -258,9 +261,11 @@ func (g *googleProvider) fetchPlaces(ctx context.Context, endpoint string, body 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Goog-Api-Key", g.apiKey)
+	// accessibilityOptions 是 Pro 欄位；rating 等已讓請求落在 Enterprise，照最高 SKU 計費故不加價。
 	fieldMask :=
 		"places.id,places.displayName,places.types,places.primaryType,places.priceLevel,places.location," +
-			"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone"
+			"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone," +
+			"places.accessibilityOptions"
 	if endpoint == "/v1/places:searchText" {
 		fieldMask += ",nextPageToken"
 	}
@@ -339,6 +344,7 @@ func gRestaurant(p gPlace) Restaurant {
 		CuisineTags: gTags(p), PriceLevel: gPrice(p.PriceLevel),
 		Lat: p.Location.Latitude, Lng: p.Location.Longitude,
 		Address: p.FormattedAddress, Hours: gHours(p), TimeZone: p.TimeZone.ID, Rating: p.Rating,
+		WheelchairEntrance: p.AccessibilityOptions.WheelchairAccessibleEntrance,
 	}
 }
 

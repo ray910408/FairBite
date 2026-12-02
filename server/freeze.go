@@ -23,7 +23,7 @@ var ErrNotReady = errors.New("guest not ready")
 // 鎖序一致地重讀 exploration/meal_time/cuisine_filter 與成員（LoadMembersForUpdate 的 order by user_id 即鎖序 pin）→
 // 對照 call-time fetchedRadius 收斂半徑：放大代表 fetch envelope under-fetch，回
 // ErrMembersChanged 讓 host 重搜（deferred rollback 留在 lobby）；縮小則就地重濾 found。
-// 成功時就地更新 room.Exploration、room.MealTime 與 room.CuisineFilter 並回傳權威成員與存活的 found。
+// 成功時就地更新 room.Exploration、room.MealTime、room.CuisineFilter 與 room.AccessibilityFilter 並回傳權威成員與存活的 found。
 func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetchedRadius int, fetchedCuisines []string, found []Restaurant) ([]Member, []Restaurant, error) {
 	// handleSearch 已由 assertHostInTx 取得 rooms row lock；TransitionRoom 沿用同一鎖，
 	// 再由 LoadMembersForUpdate 依 user_id 取得 member locks（rooms → members）。
@@ -36,9 +36,9 @@ func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetched
 	}
 	// host_id 可能在 provider call 期間因房主離席而繼任；連同 lobby 可變設定一起鎖定後重讀。
 	if err := tx.QueryRow(ctx,
-		`select host_id, exploration, meal_time, cuisine_filter from rooms where id = $1`,
-		room.ID).Scan(&room.HostID, &room.Exploration, &room.MealTime, &room.CuisineFilter); err != nil {
-		return nil, nil, fmt.Errorf("凍結重讀 host_id/exploration/meal_time/cuisine_filter: %w", err)
+		`select host_id, exploration, meal_time, cuisine_filter, accessibility_filter from rooms where id = $1`,
+		room.ID).Scan(&room.HostID, &room.Exploration, &room.MealTime, &room.CuisineFilter, &room.AccessibilityFilter); err != nil {
+		return nil, nil, fmt.Errorf("凍結重讀 host_id/exploration/meal_time/cuisine_filter/accessibility_filter: %w", err)
 	}
 	members, err := LoadMembersForUpdate(ctx, tx, room.ID)
 	if err != nil {
