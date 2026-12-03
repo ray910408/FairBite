@@ -542,6 +542,106 @@ func TestSearchTaiwaneseQueryMatchPersistsWithoutCanonicalTag(t *testing.T) {
 	}
 }
 
+// 無障礙模式要撐過搜尋與重算兩條路徑：只排除明確 false，未知（nil）留在候選。
+// 重算走 LoadRoom→LoadRoomRestaurants→rescoreRoom，任一處漏接開關、漏讀欄位或把 nil 讀成 false 都會紅。
+func TestSearchAccessibilityModeExcludesOnlyExplicitFalse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool := newTestPool(t, ctx)
+
+	const (
+		hostID = "a11ea11e-a11e-4a11-8a11-a11ea11ea11e"
+		roomID = "a11fa11f-a11f-4a11-8a11-a11fa11fa11f"
+	)
+	placeIDs := []string{"test-a11y-mode-yes", "test-a11y-mode-no", "test-a11y-mode-unknown"}
+	cleanup := func() {
+		pool.Exec(context.Background(), `delete from public.exposure_stats where user_id = $1`, hostID)
+		pool.Exec(context.Background(), `delete from public.rooms where id = $1`, roomID)
+		pool.Exec(context.Background(), `delete from public.restaurants where place_id = any($1)`, placeIDs)
+		pool.Exec(context.Background(), `delete from auth.users where id = $1`, hostID)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	if _, err := pool.Exec(ctx,
+		`insert into auth.users (id, email) values ($1, 'accessibility-mode-search@test.dev')`, hostID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into public.rooms
+		(id, host_id, status, center_lat, center_lng, accessibility_mode)
+		values ($1, $2, 'lobby', 25.0478, 121.5170, true)`, roomID, hostID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into public.room_members
+		(room_id, user_id, budget_max, cuisines, dietary, max_distance_m, transport)
+		values ($1, $2, 1600, '[]', '[]', 1000, 'walking')`, roomID, hostID); err != nil {
+		t.Fatal(err)
+	}
+
+	entrances := []*bool{new(true), new(false), nil}
+	var rs []Restaurant
+	for i, placeID := range placeIDs {
+		rs = append(rs, Restaurant{
+			PlaceID: placeID, Name: placeID, PrimaryType: "restaurant", CuisineTags: []string{},
+			PriceLevel: 1, Lat: 25.0478, Lng: 121.5170 + float64(i)*0.0001,
+			Hours: daily([2]int{0, 1440}), WheelchairEntrance: entrances[i],
+		})
+	}
+	r := httptest.NewRequest("POST", "/api/rooms/"+roomID+"/search", nil)
+	r.Header.Set("Authorization", "Bearer "+signHS256(t, "test-secret-test-secret-test-secret!", hostID))
+	w := httptest.NewRecorder()
+	newTestAppWithProvider(t, pool, resultProvider{result: PlacesSearchResult{Restaurants: rs}}).ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("search: want 200 got %d body %s", w.Code, w.Body.String())
+	}
+
+	classify := func(q querier) string {
+		t.Helper()
+		rows, err := q.Query(ctx, `select r.place_id, rc.status, rc.exclusion_kinds
+			from public.room_candidates rc join public.restaurants r on r.id = rc.restaurant_id
+			where rc.room_id = $1`, roomID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		got := map[string]string{}
+		for rows.Next() {
+			var placeID, status string
+			var kinds []string
+			if err := rows.Scan(&placeID, &status, &kinds); err != nil {
+				t.Fatal(err)
+			}
+			got[placeID] = status + ":" + strings.Join(kinds, ",")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(got) // fmt 依 key 排序印 map，可直接比字串
+	}
+	want := fmt.Sprint(map[string]string{
+		"test-a11y-mode-yes": "kept:", "test-a11y-mode-no": "excluded:accessibility", "test-a11y-mode-unknown": "kept:",
+	})
+	if got := classify(pool); got != want {
+		t.Fatalf("搜尋後 = %s, want %s", got, want)
+	}
+
+	// 投票／抽選前的重算整表重分割（excluded 不是凍結態），分類必須不變
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	room, err := LoadRoom(ctx, tx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rescoreRoom(ctx, tx, room, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := classify(tx); got != want {
+		t.Fatalf("重算後 = %s, want %s", got, want)
+	}
+}
+
 func TestSearchRequiresAuth(t *testing.T) {
 	h := newTestApp(t, nil)
 	r := httptest.NewRequest("POST", "/api/rooms/00000000-0000-0000-0000-000000000001/search", nil)

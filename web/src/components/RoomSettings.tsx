@@ -14,7 +14,7 @@ function segment(active: boolean) {
 // 房主每項各一張卡，由 RoomPage 排順序（邀請→用餐時間→探索檔位→無障礙模式→地點→我的條件→菜系過濾）；非房主只看摘要卡。
 type SettingProps = { room: Room; searching: boolean; settings: RoomSettingsWrites }
 
-// 非房主改不了這三項：收成一張摘要卡，自己的條件表單才不會被擠到三張停用的設定卡下面
+// 非房主改不了這四項：收成一張摘要卡，自己的條件表單才不會被擠到四張停用的設定卡下面
 export function RoomSettingsSummary({ room }: { room: Room }) {
   return (
     <section className="card animate-rise space-y-1">

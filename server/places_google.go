@@ -660,10 +660,14 @@ func chainKey(name string) string {
 //	(1) 選店優先「非歇業」再比距離——歇業店稍後會被 closed 過濾丟掉，選它＝整組連鎖消失；
 //	(2) 繼承的 match 以留存分店自身 primaryType 重跑 tier1——甜品專門分店不得因姐妹店帶熱食證據
 //	   （tier2 需 gPlace.Types，此處無從重跑；同連鎖輕飲分店繼承熱食 match 的殘風險接受並記錄）。
+//
+// 歇業狀態相同時，入口被 Google 標否的分店排在後面再比距離：選它，開無障礙模式時整組連鎖被排除。
+// 代價是沒開模式的房間偶爾留到較遠的分店；未知（nil）不算否，照距離。
 func dedupeChains(rs []Restaurant, lat, lng float64) ([]Restaurant, []string) {
 	nearest := map[string]int{} // chainKey → out 內留存者 index
 	out := rs[:0]
 	var discardedClosed []string
+	entranceNo := func(r Restaurant) bool { return r.WheelchairEntrance != nil && !*r.WheelchairEntrance }
 	for _, r := range rs {
 		key := chainKey(r.Name)
 		idx, seen := nearest[key]
@@ -673,8 +677,10 @@ func dedupeChains(rs []Restaurant, lat, lng float64) ([]Restaurant, []string) {
 			continue
 		}
 		keep := &out[idx]
+		keepNo, rNo := entranceNo(*keep), entranceNo(r)
 		better := (keep.Closed && !r.Closed) ||
-			(keep.Closed == r.Closed &&
+			(keep.Closed == r.Closed && keepNo && !rNo) ||
+			(keep.Closed == r.Closed && keepNo == rNo &&
 				Haversine(lat, lng, r.Lat, r.Lng) < Haversine(lat, lng, keep.Lat, keep.Lng))
 		if better {
 			r.QueryMatches = append(r.QueryMatches, keep.QueryMatches...)

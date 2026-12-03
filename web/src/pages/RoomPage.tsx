@@ -504,6 +504,8 @@ export default function RoomPage() {
           <p className="text-xs text-fg-muted">
             用餐時間：{formatMealTime(room.meal_time)}
             ・選店方向：{EXPLORATION_OPTIONS.find(([k]) => k === room.exploration)?.[1]}
+            {/* 開了才寫：被排除的店只寫各自原因，大家要看得出整個房間開著這個模式 */}
+            {room.accessibility_mode && '・無障礙模式：開啟'}
           </p>
         )}
         {/* 房主 lobby 依設定的先後排：邀請→用餐時間→探索檔位→無障礙模式→地點→我的條件（距離在前）→菜系過濾→搜尋。

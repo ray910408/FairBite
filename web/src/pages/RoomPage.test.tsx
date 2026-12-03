@@ -1142,6 +1142,16 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
     expect(document.body.textContent).toContain('・選店方向：都可以・無障礙模式：關閉・菜系過濾：關閉')
   })
 
+  it('搜尋後的狀態列：無障礙模式開啟才寫', async () => {
+    const view = await renderRoom(inStage('candidates'))
+    expect(document.body.textContent).toContain('・選店方向：都可以')
+    expect(document.body.textContent).not.toContain('無障礙模式')
+    view.unmount()
+    await renderRoom(roomState({ status: 'candidates', accessibility_mode: true }, {
+      members: [hostMember, guestMember({ ready: true })], candidates: [candidate('r1'), candidate('r2')] }))
+    expect(document.body.textContent).toContain('・選店方向：都可以・無障礙模式：開啟')
+  })
+
   it('lobby 房主視角：邀請→用餐時間→探索檔位→無障礙模式→地點→我的條件（距離在前）→菜系過濾', async () => {
     await renderRoom(lobby())
     const order = ['邀請成員', '用餐時間', '選店方向', '無障礙模式', '調整用餐地點', '我的條件', '菜系過濾']
