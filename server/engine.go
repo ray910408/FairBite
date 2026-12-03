@@ -83,6 +83,7 @@ type EngineInput struct {
 	Satisfaction         map[string]float64       // key = UserID；無樣本的成員不在 map；nil = 無資料
 	Exploration          string                   // familiar/balanced/explore；"" 視為 balanced
 	CuisineFilter        bool                     // 房主菜系過濾開關（Round 3 spec §6）：開啟時菜系成為房間層硬性條件
+	AccessibilityMode    bool                     // 房主無障礙模式開關：開啟時排除 Google 明確標示入口不無障礙的店
 	BatchExcluded        map[string]bool          // 本批重轉排除；重算與退房不得讓它復活
 	ShortlistExcluded    map[string]bool          // 初選落選（ADR-0010）；同上，開始投票時定案
 }
@@ -106,7 +107,7 @@ func rkey(r Restaurant) string {
 
 // hardExclude 收集「全部」違反的硬性條件（不是只記第一個）：
 // 統計才不受檢查順序污染，且理由帶成員名，UI 能建議「誰」放寬什麼（spec §8）
-func hardExclude(r Restaurant, ms []Member, now time.Time, cuisineFilter bool) (kinds, reasons []string) {
+func hardExclude(r Restaurant, ms []Member, now time.Time, cuisineFilter, accessibilityMode bool) (kinds, reasons []string) {
 	seenKind := map[string]bool{}
 	addKind := func(k string) {
 		if !seenKind[k] {
@@ -165,6 +166,11 @@ func hardExclude(r Restaurant, ms []Member, now time.Time, cuisineFilter bool) (
 			addKind("cuisine")
 			reasons = append(reasons, "不符成員菜系偏好")
 		}
+	}
+	// 比照未知價位先例：Google 沒給（nil）的店保留，只排除明確標示 false 的。
+	if accessibilityMode && r.WheelchairEntrance != nil && !*r.WheelchairEntrance {
+		addKind("accessibility")
+		reasons = append(reasons, "Google 標示入口沒有無障礙通道")
 	}
 	return kinds, reasons
 }
@@ -565,12 +571,12 @@ func Evaluate(in EngineInput) EngineResult {
 		}
 		if in.ShortlistExcluded[rkey(r)] {
 			// 同時命中的硬性條件照列在後，UI 才不會吃掉原本理由；shortlist 固定排第一（落選旗標靠它持久化）
-			kinds, reasons := hardExclude(r, in.Members, restaurantLocalTime(r, arrivalAt(r, in)), in.CuisineFilter)
+			kinds, reasons := hardExclude(r, in.Members, restaurantLocalTime(r, arrivalAt(r, in)), in.CuisineFilter, in.AccessibilityMode)
 			res.Excluded = append(res.Excluded, Excluded{r, append([]string{"shortlist"}, kinds...),
 				strings.Join(append([]string{"初選無人圈選"}, reasons...), "；")})
 			continue
 		}
-		if kinds, reasons := hardExclude(r, in.Members, restaurantLocalTime(r, arrivalAt(r, in)), in.CuisineFilter); len(kinds) > 0 {
+		if kinds, reasons := hardExclude(r, in.Members, restaurantLocalTime(r, arrivalAt(r, in)), in.CuisineFilter, in.AccessibilityMode); len(kinds) > 0 {
 			res.Excluded = append(res.Excluded, Excluded{r, kinds, strings.Join(reasons, "；")})
 			continue
 		}

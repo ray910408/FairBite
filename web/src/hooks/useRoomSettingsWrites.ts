@@ -3,11 +3,11 @@ import { buildMealTimeISO } from '../lib/mealTime'
 import { supabase } from '../lib/supabase'
 import type { Room } from '../lib/types'
 
-type RoomSettingPatch = Partial<Pick<Room, 'exploration' | 'meal_time' | 'cuisine_filter'>>
+type RoomSettingPatch = Partial<Pick<Room, 'exploration' | 'meal_time' | 'cuisine_filter' | 'accessibility_mode'>>
 
 export type RoomSettingsWrites = ReturnType<typeof useRoomSettingsWrites>
 
-// 房主在 lobby 改的房間層設定（探索檔位／用餐時間／菜系過濾）的寫入佇列：全部排進同一條
+// 房主在 lobby 改的房間層設定（探索檔位／用餐時間／菜系過濾／無障礙模式）的寫入佇列：全部排進同一條
 // chain 依序寫入、用餐時間 debounce 400ms，任一欄位寫入失敗就關住搜尋閘門，直到該欄位重試成功。
 // 錯誤訊息、閘門與用餐時間草稿都是 RoomPage 的 state，由呼叫端傳 setter 進來，本 hook 只開 ref。
 // 這原本是為了依呼叫順序 mock useState 的舊 RoomPage 測試（hook 多開一個 state 就擠動索引）；那支測試已改成
@@ -89,7 +89,7 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, setRo
     })
   }
 
-  function saveRoomSetting(patch: Partial<Pick<Room, 'exploration' | 'cuisine_filter'>>, errorMessage: string) {
+  function saveRoomSetting(patch: Partial<Pick<Room, 'exploration' | 'cuisine_filter' | 'accessibility_mode'>>, errorMessage: string) {
     void enqueuePendingMealTime()
     const generation = ++roomWriteGeneration.current
     setActionError('')

@@ -362,7 +362,7 @@ func freezeSearchCandidates(w http.ResponseWriter, r *http.Request, pool *pgxpoo
 	result := Evaluate(EngineInput{Restaurants: found, Members: members,
 		Now: evalAt, DepartNow: departNow, CenterLat: room.CenterLat, CenterLng: room.CenterLng,
 		Weather: wx, Recency: recency, Exposure: exposure, Satisfaction: satisfaction,
-		Exploration: room.Exploration, CuisineFilter: room.CuisineFilter})
+		Exploration: room.Exploration, CuisineFilter: room.CuisineFilter, AccessibilityMode: room.AccessibilityMode})
 
 	if len(result.Kept) == 0 {
 		byKind := map[string]int{}

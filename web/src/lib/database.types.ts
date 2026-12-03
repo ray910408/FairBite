@@ -325,6 +325,7 @@ export type Database = {
           rating: number | null
           source: string
           time_zone: string | null
+          wheelchair_entrance: boolean | null
         }
         Insert: {
           address?: string
@@ -341,6 +342,7 @@ export type Database = {
           rating?: number | null
           source: string
           time_zone?: string | null
+          wheelchair_entrance?: boolean | null
         }
         Update: {
           address?: string
@@ -357,6 +359,7 @@ export type Database = {
           rating?: number | null
           source?: string
           time_zone?: string | null
+          wheelchair_entrance?: boolean | null
         }
         Relationships: []
       }
@@ -473,6 +476,7 @@ export type Database = {
       }
       rooms: {
         Row: {
+          accessibility_mode: boolean
           center_lat: number | null
           center_lng: number | null
           code: string
@@ -489,6 +493,7 @@ export type Database = {
           status: string
         }
         Insert: {
+          accessibility_mode?: boolean
           center_lat?: number | null
           center_lng?: number | null
           code?: string
@@ -505,6 +510,7 @@ export type Database = {
           status?: string
         }
         Update: {
+          accessibility_mode?: boolean
           center_lat?: number | null
           center_lng?: number | null
           code?: string

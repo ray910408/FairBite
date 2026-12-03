@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -192,6 +193,35 @@ func TestGRestaurantKeepsEmptyCuisineTagsAsNonNilSlice(t *testing.T) {
 	if r.CuisineTags == nil || len(r.CuisineTags) != 0 {
 		t.Fatalf("無 type 命中時 CuisineTags 必須是非 nil 空 slice，got %#v", r.CuisineTags)
 	}
+}
+
+// 缺欄位要保持 nil（未知），不能被 JSON 零值變成 false：無障礙模式只排除明確的 false。
+func TestGRestaurantWheelchairEntrance(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want *bool
+	}{
+		{`{"accessibilityOptions":{"wheelchairAccessibleEntrance":true}}`, new(true)},
+		{`{"accessibilityOptions":{"wheelchairAccessibleEntrance":false,"wheelchairAccessibleSeating":false}}`, new(false)},
+		{`{"accessibilityOptions":{"wheelchairAccessibleParking":false}}`, nil},
+		{`{}`, nil},
+	} {
+		var p gPlace
+		if err := json.Unmarshal([]byte(tc.body), &p); err != nil {
+			t.Fatal(err)
+		}
+		got := gRestaurant(p).WheelchairEntrance
+		if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Errorf("%s: WheelchairEntrance=%v, want %v", tc.body, fmtBoolPtr(got), fmtBoolPtr(tc.want))
+		}
+	}
+}
+
+func fmtBoolPtr(b *bool) string {
+	if b == nil {
+		return "nil"
+	}
+	return fmt.Sprint(*b)
 }
 
 func gServer(t *testing.T, fail1st bool) *httptest.Server {
@@ -1206,6 +1236,33 @@ func TestGoogleSearchNearbyTombstonesClosedBranches(t *testing.T) {
 	}
 }
 
+// 最近分店入口被標否時改留沒標否的分店，否則開無障礙模式時整組連鎖被排除；未知（nil）不算否，照距離。
+// 兩種輸入順序都跑：留誰不能取決於 Google 回傳的先後。
+func TestDedupeChainsAvoidsEntranceNoBranch(t *testing.T) {
+	no, yes := new(false), new(true)
+	for _, tc := range []struct {
+		name                      string
+		nearEntrance, farEntrance *bool
+		want                      string
+	}{
+		{"最近標否、較遠未知 → 留較遠", no, nil, "far"},
+		{"最近標否、較遠可進 → 留較遠", no, yes, "far"},
+		{"兩家都標否 → 照距離", no, no, "near"},
+		{"最近未知、較遠可進 → 照距離", nil, yes, "near"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			near := Restaurant{PlaceID: "near", Name: "連鎖品牌 台北店", PrimaryType: "restaurant", Lat: 25.0479, Lng: 121.5170, WheelchairEntrance: tc.nearEntrance}
+			far := Restaurant{PlaceID: "far", Name: "連鎖品牌 信義店", PrimaryType: "restaurant", Lat: 25.0520, Lng: 121.5170, WheelchairEntrance: tc.farEntrance}
+			for _, order := range [][]Restaurant{{near, far}, {far, near}} {
+				got, _ := dedupeChains(order, 25.0478, 121.5170)
+				if len(got) != 1 || got[0].PlaceID != tc.want {
+					t.Fatalf("留存 %+v, want %s", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestDedupeChainsFiltersTier1InheritedMatches(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -1251,9 +1308,11 @@ func TestChineseOnlyRestaurantHasNoTaiwaneseSignalWithoutQueryMatch(t *testing.T
 // 而且 Google 新增貴欄位時不會自己長出來（那正是本輪在拆的反模式）。
 // SKU 對照：https://developers.google.com/maps/billing-and-pricing/sku-details
 // 2026-09-30 加 timeZone：Nearby/Text Search 屬 Pro，低於既有的 Enterprise，不移動計費階。
+// 2026-12-02 加 accessibilityOptions（無障礙模式）：同屬 Pro，不移動計費階。
 func TestFieldMaskIsPinned(t *testing.T) {
 	const want = "places.id,places.displayName,places.types,places.primaryType,places.priceLevel,places.location," +
-		"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone"
+		"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone," +
+		"places.accessibilityOptions"
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("X-Goog-FieldMask")

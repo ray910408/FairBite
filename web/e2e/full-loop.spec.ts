@@ -129,13 +129,17 @@ async function createAndJoinRoom(a: Page, b: Page, verifyTouch = false) {
 
 async function expectButtonsAtLeast44px(page: Page, labels: string[]) {
   for (const label of labels) {
-    const geometry = await page.locator('button[aria-pressed]').filter({ hasText: label })
-      .evaluate(button => ({
+    // 菜系過濾與無障礙模式都有「開啟／關閉」：同字的每一顆都要量
+    const all = await page.locator('button[aria-pressed]').filter({ hasText: label })
+      .evaluateAll(buttons => buttons.map(button => ({
         height: button.getBoundingClientRect().height,
         minHeight: button.ownerDocument.defaultView?.getComputedStyle(button).minHeight,
-      }))
-    expect(geometry.minHeight, `${label} computed min-height`).toBe('44px')
-    expect(geometry.height, `${label} touch target`).toBeGreaterThanOrEqual(44 - 0.001)
+      })))
+    expect(all.length, `${label} found`).toBeGreaterThan(0)
+    for (const geometry of all) {
+      expect(geometry.minHeight, `${label} computed min-height`).toBe('44px')
+      expect(geometry.height, `${label} touch target`).toBeGreaterThanOrEqual(44 - 0.001)
+    }
   }
 }
 
