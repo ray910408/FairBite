@@ -65,7 +65,7 @@ func TestCachedRestaurantsPersistAndFilterPrimaryType(t *testing.T) {
 	}
 }
 
-// 未知（NULL）與「否」（false）必須分開落盤：過濾只排除 false，混在一起會刷掉沒資料的店。
+// 未知（NULL）與「否」（false）必須分開落盤：無障礙模式只排除 false，混在一起會刷掉沒資料的店。
 // 重抓時 Google 沒再給就回到未知，不沿用舊值（不同於 time_zone）。
 func TestWheelchairEntranceRoundTrip(t *testing.T) {
 	ctx := context.Background()

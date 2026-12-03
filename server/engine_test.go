@@ -1091,8 +1091,8 @@ func TestCuisineFilterAndQueryMatches(t *testing.T) {
 	}
 }
 
-// 未知（nil）必須保留：Google 在台灣約一半沒給，把未知當「否」會讓過濾刷掉一半候選。
-func TestAccessibilityFilter(t *testing.T) {
+// 未知（nil）必須保留：Google 在台灣約一半沒給，把未知當「否」會讓無障礙模式刷掉一半候選。
+func TestAccessibilityMode(t *testing.T) {
 	m := Member{UserID: "u1", DisplayName: "小明", BudgetMax: 1600, MaxDistanceM: 3000, Transport: "walking"}
 	open := daily([2]int{0, 1440})
 	rs := []Restaurant{
@@ -1109,7 +1109,7 @@ func TestAccessibilityFilter(t *testing.T) {
 		{"filter off keeps everything", false, []string{"p-yes", "p-no", "p-unknown"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := Evaluate(EngineInput{Restaurants: rs, Members: []Member{m}, Now: lunchMonday, AccessibilityFilter: tc.filter})
+			res := Evaluate(EngineInput{Restaurants: rs, Members: []Member{m}, Now: lunchMonday, AccessibilityMode: tc.filter})
 			var kept []string
 			for _, c := range res.Kept {
 				kept = append(kept, c.Restaurant.PlaceID)

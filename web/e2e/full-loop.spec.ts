@@ -129,7 +129,7 @@ async function createAndJoinRoom(a: Page, b: Page, verifyTouch = false) {
 
 async function expectButtonsAtLeast44px(page: Page, labels: string[]) {
   for (const label of labels) {
-    // 菜系過濾與無障礙過濾都有「開啟／關閉」：同字的每一顆都要量
+    // 菜系過濾與無障礙模式都有「開啟／關閉」：同字的每一顆都要量
     const all = await page.locator('button[aria-pressed]').filter({ hasText: label })
       .evaluateAll(buttons => buttons.map(button => ({
         height: button.getBoundingClientRect().height,

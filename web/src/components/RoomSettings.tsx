@@ -10,8 +10,8 @@ function segment(active: boolean) {
     active ? 'bg-fg text-canvas' : 'text-fg enabled:hover:bg-brand-soft'}`
 }
 
-// lobby 的房間層設定：用餐時間、探索檔位、菜系過濾、無障礙過濾，只有房主能改，寫入走 useRoomSettingsWrites。
-// 房主每項各一張卡，由 RoomPage 排順序（邀請→用餐時間→探索檔位→地點→我的條件→菜系過濾→無障礙過濾）；非房主只看摘要卡。
+// lobby 的房間層設定：用餐時間、探索檔位、無障礙模式、菜系過濾，只有房主能改，寫入走 useRoomSettingsWrites。
+// 房主每項各一張卡，由 RoomPage 排順序（邀請→用餐時間→探索檔位→無障礙模式→地點→我的條件→菜系過濾）；非房主只看摘要卡。
 type SettingProps = { room: Room; searching: boolean; settings: RoomSettingsWrites }
 
 // 非房主改不了這三項：收成一張摘要卡，自己的條件表單才不會被擠到三張停用的設定卡下面
@@ -23,18 +23,18 @@ export function RoomSettingsSummary({ room }: { room: Room }) {
       <p className="text-sm">
         <span className="whitespace-nowrap">用餐時間：{formatMealTime(room.meal_time)}</span>
         ・<span className="whitespace-nowrap">選店方向：{EXPLORATION_OPTIONS.find(([k]) => k === room.exploration)?.[1]}</span>
+        ・<span className="whitespace-nowrap">無障礙模式：{room.accessibility_mode ? '開啟' : '關閉'}</span>
         ・<span className="whitespace-nowrap">菜系過濾：{room.cuisine_filter ? '開啟' : '關閉'}</span>
-        ・<span className="whitespace-nowrap">無障礙過濾：{room.accessibility_filter ? '開啟' : '關閉'}</span>
       </p>
       <p className="text-xs text-fg-muted">{EXPLORATION_OPTIONS.find(([k]) => k === room.exploration)?.[2]}</p>
       {/* D14：同房主卡片的冷啟動誠實說明 */}
       <p className="text-xs text-fg-muted">選店方向要等大家在這裡一起吃過幾次，才會看出差別</p>
+      {room.accessibility_mode && (
+        <p className="text-xs text-fg-muted">無障礙模式：排除 Google 標示入口沒有無障礙通道的店；沒有資料的店照常保留</p>
+      )}
       {/* 開啟時你的料理偏好直接決定哪些店留下，要讓成員知道後果 */}
       {room.cuisine_filter && (
         <p className="text-xs text-fg-muted">菜系過濾：只保留符合成員菜系偏好的店；大家都沒選菜系時不會作用</p>
-      )}
-      {room.accessibility_filter && (
-        <p className="text-xs text-fg-muted">無障礙過濾：排除 Google 標示入口沒有無障礙通道的店；沒有資料的店照常保留</p>
       )}
     </section>
   )
@@ -157,20 +157,20 @@ export function CuisineFilterSetting({ room, searching, settings }: SettingProps
 }
 
 // Google 沒給資料的店（台灣約一半）照常保留，說明要講清楚不是「只留無障礙的店」
-export function AccessibilityFilterSetting({ room, searching, settings }: SettingProps) {
+export function AccessibilityModeSetting({ room, searching, settings }: SettingProps) {
   return (
     <section className="card animate-rise">
-      <h2 className="mb-1 text-sm font-semibold text-fg-muted">無障礙過濾</h2>
+      <h2 className="mb-1 text-sm font-semibold text-fg-muted">無障礙模式</h2>
       <p className="mb-3 text-xs text-fg-muted">
         開啟後排除 Google 標示入口沒有無障礙通道的店；沒有資料的店照常保留
       </p>
       <div className={`grid grid-cols-2 ${SEGMENTED}`}>
         {([[false, '關閉'], [true, '開啟']] as const).map(([value, label]) => (
           // 同頁還有菜系過濾的「開啟／關閉」：報讀與測試都要分得出是哪一組
-          <button key={label} type="button" aria-pressed={room.accessibility_filter === value}
-            aria-label={`無障礙過濾${label}`} disabled={searching}
-            className={segment(room.accessibility_filter === value)}
-            onClick={() => settings.saveRoomSetting({ accessibility_filter: value }, '無障礙過濾更新失敗')}>
+          <button key={label} type="button" aria-pressed={room.accessibility_mode === value}
+            aria-label={`無障礙模式${label}`} disabled={searching}
+            className={segment(room.accessibility_mode === value)}
+            onClick={() => settings.saveRoomSetting({ accessibility_mode: value }, '無障礙模式更新失敗')}>
             {label}
           </button>
         ))}

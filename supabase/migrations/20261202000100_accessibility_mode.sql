@@ -1,13 +1,13 @@
--- 無障礙過濾：Google Places accessibilityOptions.wheelchairAccessibleEntrance。
--- null = Google 沒給（2026-12 實測台北兩區約一半），不是「否」；只有明確 false 會被過濾排除。
+-- 無障礙模式：Google Places accessibilityOptions.wheelchairAccessibleEntrance。
+-- null = Google 沒給（2026-12 實測台北兩區約一半），不是「否」；無障礙模式只排除明確 false。
 -- 同物件的座位／停車欄位不收：實測百貨內入口可進的店也標 false，像預設值而非回報。
 alter table public.restaurants add column wheelchair_entrance boolean;
 
-alter table public.rooms add column accessibility_filter boolean not null default false;
-grant update (accessibility_filter) on public.rooms to authenticated;
-grant select (accessibility_filter) on public.rooms to authenticated;
+alter table public.rooms add column accessibility_mode boolean not null default false;
+grant update (accessibility_mode) on public.rooms to authenticated;
+grant select (accessibility_mode) on public.rooms to authenticated;
 
--- 本體同 20261022000100_security_hardening.sql，只加無障礙過濾的 lobby 限制。
+-- 本體同 20261022000100_security_hardening.sql，只加無障礙模式的 lobby 限制。
 create or replace function public.guard_room_columns()
 returns trigger language plpgsql set search_path = public as $$
 begin
@@ -31,8 +31,8 @@ begin
   if new.cuisine_filter is distinct from old.cuisine_filter and old.status <> 'lobby' then
     raise exception '菜系過濾僅能在等待階段調整';
   end if;
-  if new.accessibility_filter is distinct from old.accessibility_filter and old.status <> 'lobby' then
-    raise exception '無障礙過濾僅能在等待階段調整';
+  if new.accessibility_mode is distinct from old.accessibility_mode and old.status <> 'lobby' then
+    raise exception '無障礙模式僅能在等待階段調整';
   end if;
   return new;
 end $$;

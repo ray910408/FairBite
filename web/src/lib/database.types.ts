@@ -476,7 +476,7 @@ export type Database = {
       }
       rooms: {
         Row: {
-          accessibility_filter: boolean
+          accessibility_mode: boolean
           center_lat: number | null
           center_lng: number | null
           code: string
@@ -493,7 +493,7 @@ export type Database = {
           status: string
         }
         Insert: {
-          accessibility_filter?: boolean
+          accessibility_mode?: boolean
           center_lat?: number | null
           center_lng?: number | null
           code?: string
@@ -510,7 +510,7 @@ export type Database = {
           status?: string
         }
         Update: {
-          accessibility_filter?: boolean
+          accessibility_mode?: boolean
           center_lat?: number | null
           center_lng?: number | null
           code?: string

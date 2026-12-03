@@ -195,7 +195,7 @@ func TestGRestaurantKeepsEmptyCuisineTagsAsNonNilSlice(t *testing.T) {
 	}
 }
 
-// 缺欄位要保持 nil（未知），不能被 JSON 零值變成 false：過濾只排除明確的 false。
+// 缺欄位要保持 nil（未知），不能被 JSON 零值變成 false：無障礙模式只排除明確的 false。
 func TestGRestaurantWheelchairEntrance(t *testing.T) {
 	for _, tc := range []struct {
 		body string
@@ -1281,7 +1281,7 @@ func TestChineseOnlyRestaurantHasNoTaiwaneseSignalWithoutQueryMatch(t *testing.T
 // 而且 Google 新增貴欄位時不會自己長出來（那正是本輪在拆的反模式）。
 // SKU 對照：https://developers.google.com/maps/billing-and-pricing/sku-details
 // 2026-09-30 加 timeZone：Nearby/Text Search 屬 Pro，低於既有的 Enterprise，不移動計費階。
-// 2026-12-02 加 accessibilityOptions（無障礙過濾）：同屬 Pro，不移動計費階。
+// 2026-12-02 加 accessibilityOptions（無障礙模式）：同屬 Pro，不移動計費階。
 func TestFieldMaskIsPinned(t *testing.T) {
 	const want = "places.id,places.displayName,places.types,places.primaryType,places.priceLevel,places.location," +
 		"places.formattedAddress,places.rating,places.businessStatus,places.regularOpeningHours,places.timeZone," +

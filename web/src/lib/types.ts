@@ -15,8 +15,8 @@ export type Room = {
   meal_time: string | null
   // 房主菜系過濾開關（migration 0021）：開啟時不符成員菜系偏好的店被硬性排除
   cuisine_filter: boolean
-  // 房主無障礙過濾開關（20261202000100）：開啟時排除 Google 明確標示入口不無障礙的店
-  accessibility_filter: boolean
+  // 房主無障礙模式開關（20261202000100）：開啟時排除 Google 明確標示入口不無障礙的店
+  accessibility_mode: boolean
   draw_version: number
   search_version: number
   // 有沒有出發點（20261105000100）：發起時可不帶，房主進房後在 lobby 選；座標本身前端讀不到
