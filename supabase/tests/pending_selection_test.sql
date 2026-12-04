@@ -28,7 +28,7 @@ select throws_like($$update rooms set draw_version=3 where id='75100000-0000-400
 select throws_like($$update room_candidates set batch_excluded=false where room_id='75100000-0000-4000-8000-000000000010'$$,
  '%permission denied%', 'client cannot revive a batch exclusion');
 select throws_like($$select center_lat from rooms$$,'%permission denied%',
- 'adding draw version did not expose the private room center');
+ 'adding draw version keeps center_lat restricted to server-side');
 
 set local "request.jwt.claims" = '{"sub":"75100000-0000-4000-8000-000000000002","role":"authenticated"}';
 select is((select count(*) from draws)::int,0,'non-member cannot read draw audit snapshots');

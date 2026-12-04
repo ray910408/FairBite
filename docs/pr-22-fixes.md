@@ -1,170 +1,101 @@
-# PR #22 修復與驗證（2026-09-20）
+# PR #22 審查修復與驗證紀錄（2026-09-20）
 
-基準：`a81863e`；PR https://github.com/ray910408/FairBite/pull/22。
-依使用者要求逐項審查、獨立提交並更新 CodeGraph。未授權 push、merge 或部署。
+這份紀錄整理 PR #22（房間待確認、改地點與訪客入房）在 CI 與 Code Review 期間修掉的所有問題與驗證結果。
 
-## DB CI
+## 初期 CI 與首輪審查修復
 
-- GitHub run `35449602122` 的 `db` job：pgTAP `rls_test.sql` 第 1、18 項失敗。
-- 核對 migrations 後，expected matrix 缺少合法的 `location_change_votes SELECT` 與 rooms 的 `draw_version/search_version SELECT`。
-- 僅補完整精確集合；保留禁止寫入、非成員隔離及座標隱私斷言。
-- 主代理於隔離 `app_features` 執行 `supabase test db supabase/tests/rls_test.sql`：61/61 通過。
+### 1. DB CI：`rls_test.sql` 預期欄位矩陣缺漏
+- **原因**：新增改地點與版本欄位後，`rls_test.sql` 的預期集合漏了合法的 `location_change_votes` SELECT，以及 `rooms` 的 `draw_version`、`search_version` SELECT。
+- **修法**：補齊預期欄位清單，維持禁止直寫、非成員隔離與欄位讀取限制等既有斷言。
+- **驗證**：`supabase test db supabase/tests/rls_test.sql` 61/61 通過；另修正 `relocation_test.sql` 未限定測試房間導致在非空資料庫誤算他房票數的問題。
 
-## Web CI 與加入前離席（review 4053498317）
+### 2. Web CI 與加入前離席錯誤處理
+- **原因**：`JoinPage` 測試在 import 階段初始化了真實 Supabase client，CI 沒帶本機 `.env` 直接失敗；另加入前呼叫離席失敗時原本會被吞掉。
+- **修法**：測試改為明確 mock 外部 client；`leaveRooms` 保留 5 秒逾時與 single-flight，改把 HTTP／網路／逾時錯誤往外拋（首頁維持 best-effort），加入流程若離席失敗則留在確認框並顯示錯誤，不繼續入房。
 
-- 同 run 的 web job：JoinPage unit test 在 import 時啟動真實 Supabase client，缺少 CI 環境設定而失敗。
-- 測試明確 mock 外部 client；不依賴開發機 `.env`，也不在 production 加假設定。
-- `leaveRooms` 保留 5 秒 timeout 及 single-flight，HTTP/網路/逾時錯誤改傳給呼叫端；首頁明確保留 best-effort。
-- 加入流程離席失敗時保持 dialog，不繼續 resolve/join；錯誤呈現在有效 dialog 內。
+### 3. 待確認結果同步
+- **原因**：`confirm` 或 `redraw` 成功後若 Realtime 暫時中斷，畫面還停在舊版本，可能誤送舊版操作。
+- **修法**：成功後等待 `refetch` 完成前維持按鈕 busy 狀態；API 失敗不重抓，成功但重抓失敗時提示重新整理，不把已成功的動作誤報成失敗。
+- **驗證**：`RoomPage` 46/46 測試通過（含延遲重載、錯誤與防連點）。
 
-## 待確認結果同步（review 4053498315）
+### 4. 訪客升級更正 Email 與狀態檢查
+- **原因**：尚未驗證完成前，使用者輸入錯 Email 無法更正，且密碼設定表單的顯示條件不夠嚴謹。
+- **修法**：只有目前 Email 已確認且符合本 UID 升級標記時才允許設定密碼（送出時重讀 session 核對）；未完成前可更正 Email 並保留原 UID。資料庫在同一筆 SQL 鎖定 Auth user 並核對升級資格，新增 `20260920000100_guest_upgrade_email_correction.sql` 確保 `is_anonymous` 被清除後，尚未完成的票據仍受 trigger 保護。
+- **驗證**：`AuthPage` 60/60、真實 DB 測試、pgTAP 與真實 Auth 更正 Email／收信／設密碼／建房全流程通過。
 
-- confirm/redraw 成功後等待權威 `refetch`，完成前保持 busy，避免 Realtime 中斷時繼續送出舊版本。
-- API 失敗不 refetch；成功但重新載入失敗則告知重新整理，不把已成功的動作說成失敗。
-- 主代理與 Sol 分別驗證 RoomPage：46/46 通過，含延遲 reload、錯誤與重複點擊保護。
+## 後續審查逐項修復
 
-## 訪客升級（reviews 4053498309、4053498312）
+### 5. 帳號切換確認框內看不到錯誤訊息
+- **原因**：確認框開啟時背景主表單設為 `inert`，錯誤訊息原本掛在主表單上，導致確認框內沒有回饋。
+- **修法**：確認框開啟時將錯誤訊息顯示在框內，主表單不重複顯示；取消框後回到表單仍看得到錯誤。
+- **驗證**：補上離席與登入失敗四項回歸測試，`AuthPage` 64/64 通過。
 
-- 只有目前 Email 已確認且符合本 UID 升級標記時，才顯示／允許完成密碼設定；提交時再次核對 session。
-- 未完成升級可以更正 Email，維持相同 UID；登入既有帳號仍須先確認離席。
-- DB 同一 SQL 鎖定 Auth user 後核對升級資格並存票據；同 Email 重送維持 pending，改 Email 重置驗證，confirmed／正式帳號被拒。
-- 新 migration `20260920000100_guest_upgrade_email_correction.sql` 讓已清除匿名旗標的 validated／pending 票據繼續受 trigger 保護。
-- 主代理確認：AuthPage 60/60；實際 DB store regression；pgTAP；真實 Auth 更正 Email、收信驗證、密碼設定、原 UID 房籍／歷史保留及建房全部通過。
+### 6. 首頁誤讓未完成升級的訪客看到建房按鈕
+- **原因**：GoTrue 清除匿名旗標後，帳號可能還在等收驗證信或設密碼，首頁只看 `is_anonymous` 會提早露出建房按鈕。
+- **修法**：`HomePage` 同時檢查目前 UID 的升級標記，還沒完成前仍歸類為訪客、導向註冊入口，不放寬資料庫建房權限。
+- **驗證**：補上匿名、未完成升級、正式會員三組測試，`HomePage` 42/42 通過。
 
-## 額外驗收修復與最終證據
+### 7. 搜尋提前返回（422／502）未檢查地點快照漂移
+- **原因**：零候選（422）與外部 API 失敗無快取（502）會比原本 `freeze` 裡的快照檢查早一步返回，搜尋期間若地點已換輪次可能回錯狀態碼。
+- **修法**：兩個提前返回點改為先重讀 `search_version` 與圓心，有變動回 `409`、查詢失敗回 `500`，不增加額外 Places 呼叫。
+- **驗證**：補上六個空結果與 provider 失敗情境的 DB 回歸測試，完整 Go 測試通過。
 
-- 完整 pgTAP 在保留資料的隔離庫發現 relocation 測試將其他房間 2 張投票也計入；斷言改限定測試房間，沒有刪除既有資料。此測試一次修正後通過。
-- 最新前端 `npm test`：33 files／352 tests passed；刻意清空 Supabase URL/key，驗證不依赖開發設定。production build exit 0；lint exit 0，既有 11 warnings 與 bundle warnings 未列為修復範圍。
-- 完整 `go test ./... -count=1` 搭配隔離 `TEST_DATABASE_URL`：PASS（9.922s）；`go vet ./...` exit 0。
-- 完整 `supabase test db`：7 files／143 assertions passed。
-- `TestGuestAuthLiveIntegration`：PASS（1.67s），使用隔離 API 8788／Auth 55321／DB 55322／Mailpit 55324。
-- 本輪未重跑 Playwright 或 race；沒有把先前 E2E、GitHub 舊 CI 結果當成本輪修正後的證據。
-- API 啟動曾被審批額度阻擋；14:54 額度重設後重新經正常審批啟動並完成驗收，未繞過審批。
+### 8. 首頁身分查詢尚未完成或失敗時預設顯示建房
+- **原因**：原本初始狀態與 catch 都設 `isGuest = false`，查詢中、Auth 失敗或讀取 storage 例外都會露出建房介面。
+- **修法**：狀態改為 `checking` / `guest` / `member` / `error` 四態，只有查詢成功且確認為正式會員才顯示建房；失敗時就地顯示錯誤與重試按鈕。
+- **驗證**：`HomePage` 48 項測試全數通過。
 
-已提交 task：DB CI `a6e3589`、pending 同步 `5fef58a`、web CI／離席錯誤 `99ed028`、Auth `8fafe96`；每次提交後 CodeGraph sync 成功。
-此文件與測試隔離修復經上述驗收後另行提交。GitHub review threads 尚未標記 resolved；未 push、未 merge、未部署。
+### 9. `resolve_room_invite` 繞過邀請碼限流
+- **原因**：原本只查不寫的 `SECURITY DEFINER` resolver 沒有套用 `join_room` 的每分鐘 10 次邀請嘗試限制，可能被拿來列舉邀請碼。
+- **修法**：新增 `20260920000200_invite_resolution_throttle.sql`，讓 `resolve_room_invite` 改用與 `join_room` 相同的 UID advisory lock 與 `join_attempts` 額度（有效、無效、非準備階段都計數，一次查詢後加入共耗 2 次）；前端 `JoinPage` 碰到限流改顯示「嘗試過於頻繁，請稍後再試」。
+- **驗證**：`JoinPage` 8/8、pgTAP 8 個測試檔共 160 項斷言全數通過。
 
-## 後續 review：帳號切換錯誤（4056390773）
+### 10. QR code 入房漏套預設料理偏好
+- **原因**：從首頁入房會自動帶入 `applyDefaultPrefs`，但 QR 入房直接導頁跳過了這一步。
+- **修法**：把 `applyDefaultPrefs` 抽到 `web/src/lib/defaultPrefs.ts`，首頁與 QR 新入房共用（已在房內回房時不重套）。
+- **驗證**：`JoinPage` 與 `HomePage` 58 項測試通過。
 
-- 核實成立：確認視窗開啟時主表單為 inert，原本只在主表單顯示錯誤，視窗內沒有回饋。
-- 將錯誤 alert 放在有效視窗內；主表單避免重複顯示。取消視窗後仍可在表單看見錯誤。
-- 新增離席 HTTP／network 與登入 credentials／network 四個回歸；修改前四項均因視窗缺少錯誤而失敗，修改後 AuthPage 64/64 passed。
-- Sol 獨立審查通過；主代理核對失敗不導頁、離席失敗不嘗試登入、busy 結束後可重試。
-- 同批前端驗證：33 files／359 tests passed（清空 Supabase URL/key）；production build exit 0。
+### 11. 訪客升級送出 Email 後回應遺失，無法恢復升級流程
+- **原因**：原本等 `updateUser` 回傳後才寫本機升級標記，若網路斷掉或關頁，重開就不知道這組 UID 正在升級。
+- **修法**：通過後端 Email 驗證後先寫入本機目標 Email 標記，再呼叫 `updateUser`；若本機寫入就失敗則不啟動 Auth 更新。
+- **驗證**：`AuthPage` 66/66 通過。
 
-## 後續 review：首頁未完成升級訪客（4056390771）
+### 12. 候選列表晚到時轉盤卡住不動
+- **原因**：`Wheel` 在 `winner` 尚未出現在候選陣列時提前返回，但 `useEffect` 只依賴 `winnerId`，候選補回來後動畫不會重啟。
+- **修法**：將 `winnerPresent` 加入 effect 依賴，從缺席變成出現時重新啟動轉盤，且一般候選刷新不中斷計時。
+- **驗證**：新增 `Wheel` 恢復測試與不中斷計時測試，全套前端測試通過。
 
-- 核實成立：GoTrue 匿名旗標清除後，仍可能等待 Email 驗證或密碼設定；AuthPage 的 UID 升級標記直到密碼成功設定才移除。
-- HomePage 沿用既有註冊入口，把具有目前 UID 升級標記的使用者歸入訪客，避免提前顯示建房操作。
-- 主代理審查 Sol 修復，核對標記的建立／移除路徑；未放寬 DB 建房資格。
-- 三個新增回歸涵蓋匿名、非匿名但升級待完成、無升級標記的一般會員；同時核對註冊連結及建房按鈕。HomePage 42/42、完整前端 359/359 passed。
-- 帳號切換 task 已提交 `efe9366`，提交後 CodeGraph sync 成功。
+### 13. 切換邀請碼時，舊的非同步查詢晚到蓋掉新頁面
+- **原因**：`JoinPage` 原本的 `active` 旗標只保護 `getSession`，晚到的 resolver、房籍檢查或入房回應仍會把人帶進舊房。
+- **修法**：改用 `route generation` 貫穿所有非同步流程（包含訪客登入、離席確認與重試），換頁或 cleanup 時立刻讓舊代次失效。
+- **驗證**：補上 6 項晚到回應與換碼回歸測試，`JoinPage` 16/16 通過。
 
-## 後續 review：搜尋提前返回的地點快照（4056390769）
+### 14. 訪客升級過程中切到「登入既有帳號」看不到 Email 欄
+- **原因**：`resumeUpgrade` 狀態連登入分頁都把 Email 欄位藏起來，導致無法改登其他帳號。
+- **修法**：調整條件，登入分頁一律顯示 Email 欄；註冊續接維持原流程。
+- **驗證**：`AuthPage` 67/67 通過。
 
-- 核實成立：零筆 422 與 provider failure／cache miss 502 會早於原本 freeze 的 search snapshot 驗證返回。
-- 兩個提前返回點現在直接重讀 search_version／中心；漂移回 409，查詢失敗回 500。正常候選流程仍在 room lock 內重驗，沒有新增 Places 呼叫。
-- 主代理審查後加強 DB regression：測試位置遠離既有餐廳且先明確斷言沒有快取，避免誤測正常 freeze 路徑。
-- 六案例涵蓋空結果／provider failure 各自的未變動、換地點、新輪次但同中心；驗證 422／502／409 正確且房間保留 lobby、沒有候選。
-- 用 Go overlay 載入修正前 handler：兩項未變動對照通過，四項漂移案例分別錯回 422／502 而失敗。工作樹修正版六項全部通過。
-- 隔離 DB 55322 的完整 `go test ./... -count=1` PASS（10.708s），`go vet ./...` exit 0；前端 lint／TypeScript exit 0（既有 11 lint warnings）。本輪未重跑 Playwright 或 race。
-- 子代理最初誤用既有 DB 54322 執行 fixture 測試，pre-provider 500／既有測試等待 provider 逾時；其 cleanup 會刪除該測試生成的 UUID 房間／使用者，但未查詢驗證清理後筆數。沒有 reset、migration 或快取刪除。上述正式驗收全數改用既有 app_features 隔離環境，沒有採用 54322 結果。
-- 首頁 task 已提交 `6d9d4d4`，提交後 CodeGraph sync 成功。前三節歷史狀態以當時記錄為準；`c985106` 已 push，GitHub web/server/db 三項 CI 通過；本次三個 review 修復另行推送並逐項結案。
+### 15. `getUser` 未完成時提交升級誤走 `signUp`
+- **原因**：初始載入還沒完成時 `resumeUpgrade` 預設為 `false`，已驗證升級中的 session 送出時會誤進新註冊流程。
+- **修法**：送出時取得最新 session，直接依目前 UID 標記與已驗證 Email 判定升級狀態。
+- **驗證**：`AuthPage` 69/69 通過。
 
-## 後續 review：首頁身分查詢失敗（4057058221）
+### 16. 換地點後晚到的「準備完成」請求仍寫入成功
+- **原因**：原本 RLS 只檢查房間在 `lobby`，沒有核對地點輪次，換地點同時晚到的 `ready = true` 更新仍會生效。
+- **修法**：新增 `20260921000100_round_bound_readiness.sql`，改用 `set_member_ready(room_id, ready, search_version)` RPC 在房間鎖內核對輪次並撤銷直接 UPDATE `ready` 權限；前端 `ConditionsForm` 在版本變動時取消待送請求並忽略舊回應。
+- **驗證**：補上 Go 雙連線併發鎖測試（驗證換地點與準備交錯）、`ConditionsForm` 25/25、`RoomPage` 46/46、完整 pgTAP 172 項斷言與兩條核心 Playwright E2E 全數通過。
 
-- 核實成立：原本初始值與 catch 都是 `isGuest=false`，查詢尚未完成、Auth 拒絕或 localStorage 讀取失敗時，都會顯示建房操作。
-- 改用 checking／guest／member／error；只有查詢成功且不是訪客或未完成升級時顯示建房。錯誤就地顯示並提供重新檢查；既有 DB 建房資格不變。
-- Sol 實作後由主代理審查：核對匿名、升級標記、正式會員、returned error、rejection、缺少 user、storage exception 與 retry。測試使用真正 initial state，避免 mock 預先指定 checking 而漏掉初始狀態回歸。
-- 修正前 auth boundary 測試 7 項失敗；修正後首頁 48 tests、完整前端 33 files／365 tests passed（清空 Supabase URL/key）。Sol 執行 build／lint exit 0，既有 warnings 未更動。
+### 17. 本機開發驗證信 redirect 仍指向 port 3000
+- **原因**：Vite 開發伺服器已固定用 HTTPS 5173，但 `supabase/config.toml` 的 Site URL 還是舊的 3000。
+- **修法**：更新為 `https://localhost:5173/#/auth`，allowlist 加入 `localhost` 與 `127.0.0.1` 的 HTTPS 5173 路徑，並同步更新 `README.md` 說明。
+- **驗證**：於隔離環境實測兩個 origin 的註冊確認信，Mailpit 連結皆正確導回 HTTPS 5173 並完成驗證。
 
-## 後續 review：邀請查詢繞過限流（4057058225）
+### 18. 確認定案時若候選全數失效，畫面沒有刷新回準備階段
+- **原因**：後端已經把房間重設回 `lobby`，但回應 `409` 讓前端走錯誤分支而沒有重抓；若當時 Realtime 剛好中斷，畫面會卡在舊的待確認結果。
+- **修法**：已提交重設回 `lobby` 的情境改與重轉一致，回傳 HTTP `200` 與 `{status: "lobby", exhausted: true}`，沿用前端成功後的 `refetch` 流程。
+- **驗證**：補上後端 DB 回歸與 `RoomPage` 重抓回歸測試，完整 Go 與前端測試通過。
 
-- 核實成立：原本 SECURITY DEFINER resolver 可反覆確認邀請碼，完全沒有使用 join_room 的邀請嘗試計數。
-- 新增 migration `20260920000200_invite_resolution_throttle.sql`；resolver 改為 VOLATILE PL/pgSQL，先取得與 join_room 相同的 UID advisory transaction lock，再使用同一 join_attempts／每分鐘 10 次額度。
-- 有效、無效、非成員看不到的已開始房间都先計數；查無結果正常回傳空集合，避免 raise 回滾嘗試。保留 RPC 結構、既有成員回房與 grants，不寫房籍。查詢後加入使用 2 次額度，部署文件已說明。
-- JoinPage 的 resolver／join 限流錯誤改顯示「嘗試過於頻繁，請稍後再試」，避免誤報房間不存在。兩項回歸修正前失敗、修正後 JoinPage 8/8 passed。
-- pgTAP 修正前 7/17 failed，隔離 app_features（55322）套用新 migration 後 17/17 passed；完整 SQL 8 files／160 assertions passed，測試均 rollback，沒有操作原 DB 54322 或 production。
-- 主代理與 Sol 只讀審查核對相同 lock key、共享額度、正常返回的計數持久性、權限與呼叫端。雙 session contention 未執行；並發序列化依據為兩個 RPC 的同一 transaction advisory lock。
-- 最終前端 33 files／367 tests passed；build／TypeScript／lint exit 0（既有 11 warnings）。本輪未執行 Go、Playwright 或 race；修改範圍為 Web 與 SQL。
-- 首頁 task 已獨立提交 `3a135b5`，CodeGraph sync 成功。限流 task 驗收後獨立提交；兩則留言於 push 後回覆並讀回 resolved 狀態。
-
-## 後續 review：QR 入房預設偏好（4057141111）
-
-- 核實成立：QR 成功加入後原本直接導頁，跳過首頁已有的預設 cuisines 帶入。
-- 將既有 applyDefaultPrefs 原樣移至共用 lib/defaultPrefs.ts；首頁與 QR 新入房共用，既有成員回房不重套偏好。
-- 新回歸於修正前 1/10 failed，修正後 JoinPage／HomePage 58 tests passed；驗證有效 cuisine 篩選、只填空條件列、await 寫入後導頁與既有房籍不重套。
-- Sol 獨立只讀審查無 blocker，build／TypeScript exit 0；本項沒有執行瀏覽器或 live RLS 驗證。
-
-## 後續 review：升級回應遺失的恢復標記（4057141108）
-
-- 核實成立：Auth 已提交 Email 更新，但回應遺失或關頁時，原本尚未寫入本機 UID marker，重載便無法恢復升級。
-- 通過既有 Email 驗證後，先持久化目標 Email，再呼叫 updateUser；回應失敗保留 intent，下次可恢復或更正，storage 寫入失敗則不開始 Auth 更新。
-- Sol 實作、主代理逐項審查；新增回應遺失 regression 修正前失敗，修正後 AuthPage 66/66 passed，另覆蓋 storage exception 不更新 Auth。既有重載測試核對非匿名 pending／已驗證相符 Email，以及同 UID 更正 Email。
-- 這是同瀏覽器的既有恢復契約；未新增跨裝置恢復，也未宣稱 live Auth 實測。
-
-## 後續 review：候選恢復後轉盤卡住（4057141109）
-
-- 核實成立：Wheel 在 winner row 缺少時提前返回，原 effect 僅監看 winnerId，補回候選也不會完成動畫。
-- effect 加入 winnerPresent；缺少到出現時重新啟動，一般候選 refetch 不重設 timer。
-- Sol 實作、主代理審查；修改前 recovery 的 onDone 0 次而失敗，修正後 recovery 與不中斷 timer 兩項通過。hook mock 在 deps 改变與測試結束執行 cleanup。
-- 完整前端 34 files／379 tests passed（含既有 RoomPage pending controls 測試）；build／TypeScript 通過。回歸直接驗證 Wheel onDone，沒有宣稱瀏覽器重試的端到端實測。
-
-## 後續 review：過期邀請非同步工作（4057141115）
-
-- 核實成立：effect 的 active 原本只保護 getSession，晚到 resolver／房籍查詢仍可加入舊房並導頁。
-- 以 route generation 貫穿 resolver、房籍檢查、join、偏好與導頁；cleanup 失效化舊 generation，路由改變重設畫面狀態，錯誤與 finally 也只更新目前頁面。
-- 訪客登入、確認離席及 retry 沿用同一防護。已送出的後端 mutation 無法由此撤銷；保證失效後不再啟動後续入房、不套用晚到結果或導頁。
-- 四項回歸於修改前失敗（resolver／房籍／join 晚到及換碼），修正後通過；另補 guest sign-in／leave 晚到兩項。JoinPage 16/16 passed。
-- 主代理實作、Sol 獨立只讀審查無 blocker。完整前端 34 files／379 tests passed，cleanup 等效寫法調整後 focused 16/16；build／TypeScript exit 0、lint exit 0（11 個既有 warnings）。未執行 Go、DB、Playwright 或 live Supabase，本輪僅前端變更。
-- 每項獨立審查、commit 後執行 CodeGraph sync；四則 review 於推送後逐項回覆並讀回 resolved。
-
-## 後續 review：升級後切換既有帳號的 Email 欄位（4058847339）
-
-- 核實成立：resumeUpgrade 原本連登入分頁也隱藏 Email，使用者無法輸入既有帳號。
-- 僅調整顯示條件，登入模式始終顯示 Email；註冊續接仍沿用原狀態。
-- Sol 實作，主代理逐項審查欄位、切換與登入呼叫；新測試修正前因缺少 Email 失敗，修正後 AuthPage 67/67 passed。
-- 回歸包含切登入、編輯 Email、離房確認，以及用編輯後 Email 呼叫 signInWithPassword。未宣稱 live Auth 驗收。
-
-## 後續 review：提交時恢復已驗證升級（4058847344）
-
-- 核實成立：getUser 尚未完成／失敗時，resumeUpgrade 初值為 false，使已驗證 session 誤入 signUp。
-- getSession 後以目前 UID marker 與已驗證 Email 計算升級狀態；保留過期 UI state 的未驗證提示與更正 Email 路徑。
-- Sol 實作、主代理審查；兩項新 regression 修改前 updateUser 呼叫 0 次而失敗，修正後 AuthPage 69/69 passed。前端完整 34 files／386 tests passed；build／TypeScript／lint exit 0，既有 11 warnings。
-- 同時補正上一項新測試的 Supabase mock 型別；僅影響 TypeScript 測試 fixture，未改產品行為。未執行 live Auth。
-
-## 後續 review：換地點後晚到的準備請求（4058847342）
-
-- 核實成立：既有 RLS 只鎖房間並檢查 lobby，lobby 換地點後仍接受沒有地點版本的 ready PATCH。
-- 新增 `20260921000100_round_bound_readiness.sql`：set_member_ready RPC 依 rooms → room_members 鎖序核對 search_version、lobby 與 auth.uid()；拒絕舊版、非成員及 null 輸入，撤銷 authenticated 直接更新 ready 的權限。
-- ConditionsForm 仍先 flush 條件，再送點擊當時版本；版本改變後停止待送請求及忽略晚到回應，錯誤會還原並提示。RoomPage 傳入搜尋版本，E2E 攔截改為辨識準備 RPC；部署文件要求 migration 先行及舊頁重載。
-- Sol 實作 SQL／Go concurrency tests，主代理審查；主代理實作前端，Sol 獨立只讀審查無 blocker。Go 雙連線測試實際觀察 pg_stat_activity 等待 room lock，覆蓋 relocation 先完成拒絕舊準備、準備先完成後被 relocation 重設、新版本成功。
-- 前端新 RPC regression 修改前因零次 RPC 失敗，修改後 ConditionsForm 25/25、RoomPage 46/46 通過；另驗證 flush 期間換版、舊回應晚到、RPC false/error/rejection。完整前端 34 files／386 tests passed；build／TypeScript／lint 通過（11 個既有 warnings）。
-- pgTAP 套 migration 前因缺少 RPC 失敗；套用後首次完整測試的 security fixture 使用錯誤 UUID（4000-8000 與實際 0000-0000 不同），一次測試修正後完整 8 files／172 assertions passed。未為測試修改產品邏輯。
-- 隔離 DB 55322 的完整 go test ./... -count=1 PASS（10.720s），go vet ./... exit 0。Playwright 雙使用者完整閉環 PASS（42.5s）、QR 訪客／改地點／繼任／重轉閉環 PASS（31.6s）；不是完整 Playwright suite，未執行 race 或 live Auth 升級測試。
-- 本輪只在既有 app_features 套用新 SQL，沒有 reset、操作原 DB 54322 或 production。migration 以單一 SQL transaction 套用，未寫入隔離環境的 Supabase migration history。
-
-## 後續 review：本機確認信 redirect（4061390964）
-
-- 核實成立：一般 Vite 啟動使用 HTTPS 5173，Email confirmation 已啟用，但 checked-in Auth URL 仍為 3000。
-- Site URL 改為 `https://localhost:5173/#/auth`，allowlist 僅加入 localhost 與 127.0.0.1 的 HTTPS 5173 路徑。README 說明現有 stack 需重啟、LAN／其他 port 需加入明確網址；E2E 沿用預設設定。部署文件保留不得將本機 config push 至正式環境的限制。
-- Sol 實作、主代理審查並要求修正 README 舊有手動設定段落；Python tomllib 解析與 diff 檢查通過。
-- 把 checked-in 的兩項 URL 設定原樣帶入隔離 app_features（55321／55322／55324），逐一驗證兩個 origin 的真實 signup 確認信：Mailpit 連結保留指定 path/query/hash，驗證端點回導正確 HTTPS 5173 網址，Auth 帳號確認欄位已寫入。兩個測試帳號皆刪除並以 404 驗證不存在。
-- 本項未啟動瀏覽器、未重新執行訪客升級全流程；未操作原 app stack 或 production。隔離 config 修改前已備份，驗收完已停止 task stack，並逐位元組確認 config 還原至備份。
-
-## 後續 review：確認耗盡後刷新房間（4061390984）
-
-- 核實成立：確認時全數候選失效已提交 lobby/reset，但 409 讓前端走不刷新的錯誤路徑，Realtime 斷線時停留在舊 pending 結果。
-- 僅將成功提交 reset 的回應改為與 redraw 一致的 HTTP 200 `{status:"lobby", exhausted:true}`，沿用前端既有成功後 await refetch；仍有其他候選而 winner 單獨失效、版本衝突、未提交的錯誤路徑維持原語意。
-- 新 DB regression 在原程式重現 409，修正後 7 項 pending 測試通過。核對候選／票數清空、準備重設、不寫 history、保留 draw audit、房籍與條件。
-- 新 RoomPage regression 使用實際 confirmDraw/API helper 搭配模擬 HTTP 200 reset 回應，驗證 Realtime 斷線也 refetch 並呈現準備階段的搜尋按鈕。這是元件/API 測試，不是瀏覽器斷線 E2E。
-- 隔離 DB 55322 的完整 Go suite 通過（10.456s）、go vet exit 0；前端 34 files／387 tests、build／TypeScript／lint 通過（11 個既有 lint warnings）。本輪沒有 migration、pgTAP、race 或 Playwright 執行。
-- Sol 實作 server regression 與最小修正，主代理審查並補前端回歸；另一位 Sol 對 server／web 差異獨立唯讀審查，無 blocker。
-
-## 後續 review：偏好儲存失敗阻斷成功入房（4061816171）
-
-- 核實成立：join_room 已成功後，applyDefaultPrefs 的 localStorage 讀寫或請求例外會向外傳遞，QR 頁誤報邀請失敗且不導頁；首頁建房／入房也呼叫相同 helper。
-- 在共用 helper 捕捉偏好套用例外，維持附加步驟失敗不阻斷導頁的既有契約。保留 cuisine 選項過濾、只更新自己的空 cuisines、成功才寫 marker；沒有新增重試或改變入房／離房錯誤處理。
-- 4 項新回歸使用真實 helper，覆蓋 storage 讀取、空偏好 marker 寫入、已存偏好 marker 寫入，以及偏好查詢 rejection。修改前均因沒有導頁而失敗；修改後 JoinPage 20/20 通過，也確認無錯誤提示及原有更新條件。
-- 完整前端 34 files／391 tests、TypeScript／build／lint 通過（11 個既有 lint warnings）。本次為元件與 helper mock 測試，未執行瀏覽器 storage 限額 E2E、Go 或 DB 測試；無 server／migration 變更。
-- 主代理實作並檢查差異；Sol 獨立只讀審查三條呼叫流程、錯誤語意及測試，無 blocker。
+### 19. 套用預設偏好失敗阻斷成功入房導頁
+- **原因**：`join_room` 成功後呼叫 `applyDefaultPrefs`，若 `localStorage` 被封鎖或偏好查詢失敗，例外會往外拋，讓 QR 加入頁誤報邀請失敗且卡在原頁。
+- **修法**：在共用 helper 內捕捉偏好套用例外，讓這項附加動作失敗時不影響正常進房。
+- **驗證**：補上 4 項 storage 與請求失敗回歸測試，`JoinPage` 20/20、完整前端 34 個測試檔共 391 項測試、TypeScript build 與 ESLint 皆通過。

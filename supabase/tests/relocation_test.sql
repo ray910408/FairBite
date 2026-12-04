@@ -18,7 +18,7 @@ select is(public.set_member_ready('75200000-0000-4000-8000-000000000010',true,0)
   'readiness is rejected outside lobby');
 select throws_like($$delete from location_change_votes$$,'%permission denied%','client cannot bypass the voting command');
 select throws_like($$update rooms set search_version=12$$,'%permission denied%','client cannot alter search generation');
-select throws_like($$select center_lat from rooms$$,'%permission denied%','room center remains private');
+select throws_like($$select center_lat from rooms$$,'%permission denied%','center_lat remains server-side only');
 set local "request.jwt.claims" = '{"sub":"75200000-0000-4000-8000-000000000002","role":"authenticated"}';
 select is((select count(*) from location_change_votes)::int,0,'outsiders cannot read votes');
 reset role;

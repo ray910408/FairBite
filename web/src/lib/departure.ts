@@ -21,7 +21,7 @@ export async function searchPlaces(query: string, near: { lat: number; lng: numb
   const clamp = (v: number, max: number) => Math.max(-max, Math.min(max, v))
   // Leaflet 在 world copy 上點出的經度不折回（如 237.6），夾值後會變零寬框被 Nominatim 400
   const lng = Math.abs(near.lng) <= 180 ? near.lng : (((near.lng + 180) % 360) + 360) % 360 - 180
-  // 圓心可能是房主精確位置（ADR-0005），送第三方前量化到 0.1°（約 11km）；±0.25° 的框仍罩得住原點
+  // 送給 Nominatim 的 viewbox 參考點先取到 0.1°（約 11km），±0.25° 的範圍已足以涵蓋同一都會區
   const q = (v: number) => Math.round(v * 10) / 10
   const x = q(lng), y = q(near.lat)
   const d = 0.25 // 約 ±25km，涵蓋一個都會區

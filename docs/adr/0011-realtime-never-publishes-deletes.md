@@ -1,22 +1,26 @@
----
-status: accepted
----
+# ADR-0011：Realtime 停發 DELETE，改由 rooms 的 UPDATE 通知重抓
 
-# Realtime 不推播 DELETE，刪除改由 rooms 的 UPDATE 通知
+## 背景與決定
 
-2026-10-04 本機實證（Realtime v2.120.3）：Supabase Realtime 對 `postgres_changes` 的 DELETE 不套 RLS，官方文件也明寫。`realtime.apply_rls` 遇到 DELETE 直接放行所有訂閱者，只把 old 裁到 PK。結果是任何已登入的非成員（含訪客）都能訂閱別房、甚至指定別房的 `room_id`，收到投票（含誰否決哪家店）、初選圈選、退房、候選清單的刪除事件。進入待定或換地點時整房票一次清空，等於把全房選票送給偷聽者。決定：`supabase_realtime` publication 停發 DELETE；每張發布中、帶 `room_id` 的表加 statement 層級的 AFTER DELETE trigger，把 `rooms.delete_version` 加一，讓成員經由有 RLS 把關的 `rooms` UPDATE 得知要重抓。
+在本機實測 Supabase Realtime（v2.120.3）時確認，官方對 `postgres_changes` 的 DELETE 事件並不套用 RLS：`realtime.apply_rls` 遇到 DELETE 會直接放行給所有訂閱者（只把舊資料裁到主鍵）。這代表任何已登入的非成員（包括訪客）只要訂閱其他房間的 `room_id`，就能收到該房的投票刪除（誰收回或被清了哪張否決）、初選圈選刪除、退房與候選清空事件。
 
-## Considered options
+為了徹底堵住這個外洩面，我們決定：
+1. 把 `supabase_realtime` publication 的 DELETE 推播關掉（`pubdelete = false`）；
+2. 在每張有進 publication 且帶 `room_id` 的房內資料表上，掛一個 statement 層級的 `AFTER DELETE` trigger，讓它遞增 `rooms.delete_version`。
 
-- 停發 DELETE + rooms 版本訊號 — 已選擇；一個 migration 堵住現有與未來所有表，前端本來就只把事件當 refetch 訊號，不必改。
-- Broadcast from Database 私人頻道 + `realtime.messages` RLS — 未採用；官方推薦、可帶內容，但前端訂閱與 8 張表的推送都要重寫，目前沒有需要事件內容的功能。
-- 軟刪除（UPDATE 標記）— 未採用；所有讀取與 PK 重投語意都要改。
-- 調整 `REPLICA IDENTITY` — 無效；FULL 時 old 仍裁到 PK，NOTHING 則讓發布中的表無法 DELETE。
+這樣一來，資料被刪除時，同房成員會經由受 RLS 把關的 `rooms` UPDATE 事件收到通知並重新抓資料，非成員則完全收不到任何消息。
 
-## Consequences
+## 曾考慮過的其他做法
 
-- 新增的房內資料表要嘛不放進 publication，要嘛掛上 `signal_room_delete`；`supabase/tests/realtime_delete_privacy_test.sql` 對帳兩者，並鎖住 `pubdelete = false`。
-- 只有 trigger 內發出的刪除（rooms 的 BEFORE UPDATE 清子表）不另發訊號：外層 rooms UPDATE 本身就會推播。FK cascade 在外層語句收尾時觸發，照常遞增；退房一次可能推好幾個 rooms UPDATE，前端 debounce 會合併；刪房時是對已刪列的空 UPDATE。
-- 每次刪除會改到同一列 rooms；後端各流程本來就先 `for update` 鎖住 rooms，不新增鎖序。
-- 同一使用者開多個分頁時，一個分頁退房，另一個分頁不會即時收到。以前會收到，是靠這個漏洞：自己那筆 room_members DELETE 會推給已不是成員的人。rooms UPDATE 經 RLS 判定時他已非成員，要等重連或下一個操作被拒才發現。
-- 線上靠 publication 設定把關，Dashboard（Database → Publications）手動打開 Delete 會讓漏洞無聲復活；pgTAP 只跑在 local stack，部署檢查見 `docs/deploy.md`。
+- **停發 DELETE + 遞增 `rooms.delete_version`（採用）**：一個 migration 就能覆蓋現有和未來所有房內表，前端本來就只把 Realtime 事件當作「該重抓了」的訊號，幾乎零改動。
+- **改用 Broadcast from Database 私人頻道 + `realtime.messages` RLS**：官方推薦且可自訂 payload，但前端訂閱方式和 8 張表的推播邏輯都要重寫，目前並不需要事件內容，成本太高，不採用。
+- **全部改軟刪除（UPDATE 旗標）**：所有查詢、主鍵約束與重投邏輯都得跟著改，侵入性太大，不採用。
+- **調整 `REPLICA IDENTITY`**：無效。`FULL` 還是只裁出主鍵，`NOTHING` 則會讓發布中的表直接不能 DELETE。
+
+## 後續影響
+
+- 以後新增房內資料表時，要嘛不加入 `supabase_realtime` publication，要嘛就掛上 `signal_room_delete` trigger；`supabase/tests/realtime_delete_privacy_test.sql` 會自動比對兩者，並檢查 `pubdelete = false`。
+- 由 `rooms` 自己的 `BEFORE UPDATE` trigger 清理子表時不另外發訊號，因為外層那筆 `rooms` UPDATE 本身就會推播。外鍵 cascade 刪除會照常遞增；同一筆交易產生多個事件時，前端會依 `commit_timestamp` 去重，只重抓一次。
+- 後端原本各流程就已經先對 `rooms` 列上 `FOR UPDATE` 鎖，在刪除時順手遞增同一列 `rooms` 不會增加新的鎖順序風險。
+- 同一人開兩個分頁時，在 A 分頁退房，B 分頁不會立刻收到離席事件——以前會收到其實就是靠 DELETE 不驗 RLS 這個漏洞。現在 B 分頁已非成員、收不到 `rooms` UPDATE，會在下次操作或重連時才發現自己已離房。
+- 這個防護依賴線上的 publication 設定，如果有人在 Supabase Dashboard（Database → Publications）手動把 Delete 打開，防護會無聲失效；部署檢查步驟已寫入 `docs/deploy.md`。

@@ -139,10 +139,8 @@ select results_eq(
   $$ values ('accessibility_mode'), ('cuisine_filter'), ('exploration'), ('meal_time') $$,
   'rooms 的 UPDATE 欄級 grant 僅 accessibility_mode、cuisine_filter、exploration 與 meal_time');
 
--- 0015：rooms 的 SELECT 也收成欄級。center_lat/center_lng 不在清單裡是刻意的——
--- 搜尋圓心就是房主建房當下的精確位置，開給同房成員讀等於把房主的家門口攤給
--- 任何拿到邀請碼的人（碼會被轉貼、截圖、群組外流）。
--- 這條把欄位清單釘死：日後有人把 center_* 加回去（或整表 grant select）就會紅。
+-- 0015：rooms 的 SELECT 採欄級 grant，只開放前端需要的欄位（不含 center_lat/center_lng）。
+-- 這條把欄位清單釘死：日後有人把 center_* 加回去（或改為整表 grant select）就會紅。
 select results_eq(
   $$
     select column_name::text collate "default"
@@ -158,14 +156,12 @@ select results_eq(
 -- 兩條不是重複：role_column_grants 只看得到 grantee = 'authenticated' 那幾筆，
 -- 哪天有人寫成 grant select (center_lat) on rooms to public，authenticated 照樣繼承得到，
 -- 而上面那條的結果集不會有任何變化——只有這條會紅。
--- （這正是被刪掉的 has_function_privilege 斷言原本的理由，那兩支內部函式隨中位數方案
---   一起移除後，同一個理由改掛在還活著的那道欄級 grant 上。）
 set local role authenticated;
 set local "request.jwt.claims" = '{"sub":"00000000-0000-0000-0000-0000000000b2","role":"authenticated"}';
 select throws_ok(
   $$select center_lat from public.rooms$$,
   '42501', null,
-  '同房成員讀不到 rooms.center_lat：房主的精確位置不外流');
+  '同房成員無法透過 PostgREST 讀取 rooms.center_lat');
 reset role;
 
 select is(

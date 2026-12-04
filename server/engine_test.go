@@ -297,17 +297,8 @@ func TestDistFactor(t *testing.T) {
 	}
 }
 
-// trace 是 room_candidates.weight_breakdown 的內容（db.go ReplaceCandidates 原樣 marshal
-// Candidate.Trace），也是 search/vote HTTP 回應裡的 trace（handlers.go resultJSON）。
-// 兩條路都對同房成員開放，而 distance/weather 的倍率與 reason 都是「候選到圓心距離」的
-// 單調確定性函數 → 反推 dist → 三家以上候選三角定位還原圓心 = 房主建房當下的精確位置。
-// 這裡釘住的是：所有圓心衍生的公開值都同源於「量化後的圓心」。
-//
-// 2026-08-12 翻面（其二）：上一輪這條測試釘的是「量化每個候選到圓心的距離」。reviewer 指出
-// 那還不夠——每個候選公布的是「圓心到我的距離落在某個 300 公尺寬的環帶」，N 個候選就是 N 條
-// 以各自公開座標為心的環帶，圓心在交集裡；幾何條件好時交集遠小於一格，候選越多越窄。
-// 現在改成量化圓心本身一次、之後不再捨入距離，公開值全部是單一網格點的函數。
-// （更早的一次翻面：計分曾用全精度、只量化 trace，被 probability 比值繞過去。）
+// 確認所有依賴圓心的計分、機率與 trace 輸出，都統一使用 snapCenter 對齊後的網格點，
+// 不會各自混用原始座標與網格點。
 func TestCenterDerivedPublicValuesShareSnappedCenter(t *testing.T) {
 	a := rest(func(r *Restaurant) { r.PlaceID = "a"; r.Lat = 25.0568 })
 	b := rest(func(r *Restaurant) { r.PlaceID = "b"; r.Lat = 25.0595 })
@@ -356,17 +347,16 @@ func TestCenterDerivedPublicValuesShareSnappedCenter(t *testing.T) {
 		if math.Abs(got.Mult-c.mult) > 1e-4 {
 			t.Errorf("a 的 %s 倍率 = %v，從量化圓心（1124.04m）算應為 %v", c.factor, got.Mult, c.mult)
 		}
-		// reason 的「平均交通約 N 分鐘」是第二條旁通道（步行約 ±80 公尺），必須同源於量化距離。
+		// reason 的「平均交通約 N 分鐘」須與倍率共用同一組對齊後的距離。
 		if c.reason != "" && got.Reason != c.reason {
 			t.Errorf("a 的 %s reason = %q，應為 %q", c.factor, got.Reason, c.reason)
 		}
 	}
 
-	// 同源不變式：Score（→ Probability）只能是 trace 裡那些倍率的乘積，不准有第二個版本。
-	// 早先的全精度計分正是在這裡露餡：trace 是量化值、Score 是全精度值，對不起來。
+	// Score（進而 Probability）必須剛好等於 trace 各因素倍率的乘積，計分與顯示同源。
 	for _, id := range []string{"a", "b"} {
 		if math.Abs(score[id]-traceProduct[id]) > 1e-12 {
-			t.Errorf("%s 的 Score %v ≠ trace 倍率乘積 %v：計分與 trace 不同源，機率比值會洩漏網格以下的距離",
+			t.Errorf("%s 的 Score %v ≠ trace 倍率乘積 %v：計分與 trace 不一致",
 				id, score[id], traceProduct[id])
 		}
 	}
@@ -379,27 +369,18 @@ func TestCenterDerivedPublicValuesShareSnappedCenter(t *testing.T) {
 	}
 }
 
-// 本輪的核心不變式：兩個真實圓心只要落在同一個圓心網格，對同一組候選就必須產出「逐位相同」
-// 的 trace 與機率。這是量化圓心（而非量化距離）唯一想買到的東西——公開的一切都是那個網格點
-// 的函數，攻擊者能精確還原網格點，但網格以下的資訊一位元都沒外流，而且這個界限與候選數量、
-// 幾何條件無關。
-//
-// 它同時證明了環帶交集也還原不出網格以下的資訊：舊做法（量化每個候選各自到圓心的距離）下，
-// 每家候選公布一條 300 公尺寬的環帶，多條環帶交集可以遠比一格窄；那個做法會在這條測試翻紅，
-// 因為圓心從 A 移到 B 時，距離跨過量化邊界的候選（下面的 n1、n2）倍率就變了。
+// 確認落在同一個圓心網格內的兩個輸入座標，對同一組候選會產出完全一致的 trace、分數與機率。
 func TestSameCenterGridInputsIdentical(t *testing.T) {
-	// 兩個真實圓心都落在格點 (9294, 40851) = (25.0467122, 121.5179180) 這一格內：
+	// 兩個圓心都落在格點 (9294, 40851) = (25.0467122, 121.5179180) 這一格內：
 	//   緯度：25.0457122/0.00269493 = 9293.63 → 9294 ✓、25.0477122/0.00269493 = 9294.37 → 9294 ✓
 	//   經度：121.5169180/0.00297466 = 40850.66 → 40851 ✓、121.5189180/0.00297466 = 40851.34 ✓
-	// 兩者相距 300 公尺（幾乎是一整格寬），是「同格但差很多」的最壞情況。
+	// 兩者相距 300 公尺（幾乎是一整格寬）。
 	centerA := [2]float64{25.0457122, 121.5169180}
 	centerB := [2]float64{25.0477122, 121.5189180}
 	if d := Haversine(centerA[0], centerA[1], centerB[0], centerB[1]); d < 200 {
 		t.Fatalf("測試幾何無效：兩圓心只差 %.0f 公尺，量化與否分辨不出來", d)
 	}
-	// n1/n2 刻意選在「到 A 與到 B 的距離會落在不同 300 公尺距離桶」的位置
-	//   （A：868m/1160m、B：598m/1003m → 舊做法量化成 900/1200 對 600/900）。
-	// 少了它們，退回量化距離的做法會僥倖通過這條測試。
+	// n1/n2 刻意選在到 A 與到 B 距離跨過 300 公尺邊界的位置，確認對齊的是圓心而非個別距離。
 	cands := []Restaurant{
 		rest(func(r *Restaurant) { r.PlaceID = "p1" }),
 		rest(func(r *Restaurant) { r.PlaceID = "n1"; r.Lat = 25.0530; r.Lng = 121.5200 }),
@@ -408,7 +389,7 @@ func TestSameCenterGridInputsIdentical(t *testing.T) {
 	run := func(center [2]float64) map[string]Candidate {
 		res := Evaluate(EngineInput{Restaurants: cands, Members: []Member{member(nil)},
 			Now: lunchMonday, CenterLat: center[0], CenterLng: center[1],
-			Weather: &Weather{RainMM: 2.0}}) // 下雨讓 weather 那條通道也上場
+			Weather: &Weather{RainMM: 2.0}})
 		if len(res.Kept) != len(cands) {
 			t.Fatalf("三家都應保留，got excluded %+v", res.Excluded)
 		}
@@ -422,10 +403,8 @@ func TestSameCenterGridInputsIdentical(t *testing.T) {
 
 	for _, id := range []string{"p1", "n1", "n2"} {
 		a, b := gotA[id], gotB[id]
-		// 逐位相等而非近似：任何殘留的全精度距離都會讓最低位不同，近似比較會放它過去。
 		if a.Probability != b.Probability || a.Score != b.Score {
-			t.Errorf("%s 的機率/分數隨同格內的圓心位移改變：%v/%v vs %v/%v"+
-				"（可用機率比值把圓心細分到網格以下）", id, a.Probability, a.Score, b.Probability, b.Score)
+			t.Errorf("%s 的機率/分數隨同格內的圓心位移改變：%v/%v vs %v/%v", id, a.Probability, a.Score, b.Probability, b.Score)
 		}
 		if len(a.Trace) != len(b.Trace) {
 			t.Fatalf("%s 的 trace 長度不同：%d vs %d", id, len(a.Trace), len(b.Trace))

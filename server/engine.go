@@ -318,16 +318,9 @@ func travelMinutes(m Member, distM float64) float64 {
 	return TransportOverheadMin[m.Transport] + distM/TransportMetersPerMin[m.Transport]
 }
 
-// snapCenter：把圓心捨入到固定網格上的一個點。圓心衍生的因素（distFactor、rainFactor、
-// arrivalAt —— 目前僅有的三個）都必須先過這裡再算距離，**且之後不准再對距離做任何捨入**：公開出去的倍率、
-// 計分、機率、reason 於是全部是「單一個網格點」的確定性函數，殘餘不確定性 = 一格，與候選
-// 數量無關（威脅模型與代價見 weights.go CenterGridM）。
-//
-// 量化每段距離而不是量化圓心，會退回「每個候選各自公布一條環帶」的舊做法——N 條環帶的交集
-// 遠比一格窄。新增任何用到 in.CenterLat/CenterLng 的因素時一律呼叫這裡，別自己捨入。
-//
-// 經度網格寬度用「捨入後的緯度」算：用真實緯度算的話，網格本身就是真實緯度的函數，公開值
-// 又會依賴網格以下的資訊，等於再開一條細管道。
+// snapCenter：把圓心座標對齊到固定網格點。所有依賴圓心的計分因素（distFactor、
+// rainFactor、arrivalAt）都先經由這裡取得同一組圓心座標再算距離，之後不再對距離做額外捨入
+// （詳見 weights.go 的 CenterGridM）。經度格寬以對齊後的緯度計算。
 func snapCenter(lat, lng float64) (float64, float64) {
 	const mPerDegLat = 111320.0 // WGS84 平均值；網格用途不需要更精確
 	latGrid := CenterGridM / mPerDegLat
@@ -336,8 +329,7 @@ func snapCenter(lat, lng float64) (float64, float64) {
 	return snappedLat, math.Round(lng/lngGrid) * lngGrid
 }
 
-// distFactor：距離從量化後的圓心算起，算完不再捨入。reason 字串也走同一個距離——
-// 「平均交通約 %.0f 分鐘」把距離洩漏到分鐘級（步行約 ±80 公尺），是比倍率更好用的旁通道。
+// distFactor：從對齊後的圓心計算距離與通勤時間，計分與 reason 使用同一組數值。
 func distFactor(r Restaurant, in EngineInput) TraceEntry {
 	centerLat, centerLng := snapCenter(in.CenterLat, in.CenterLng)
 	dist := Haversine(centerLat, centerLng, r.Lat, r.Lng)
@@ -364,7 +356,7 @@ func distFactor(r Restaurant, in EngineInput) TraceEntry {
 			sumMin/n, worstMin, TransportLabels[worstTransport])}
 }
 
-// rainFactor：雨天步行懲罰整條都是圓心距離的函數，同樣只能從量化圓心起算（見 snapCenter）。
+// rainFactor：雨天步行懲罰與 distFactor 共用同一組對齊後的圓心（見 snapCenter）。
 func rainFactor(r Restaurant, in EngineInput) TraceEntry {
 	if in.Weather == nil || in.Weather.RainMM < RainThresholdMM {
 		return TraceEntry{Mult: 1.0}
@@ -422,8 +414,7 @@ func timeSlotFactor(r Restaurant, in EngineInput) TraceEntry {
 }
 
 // arrivalAt：營業與快打烊的判定時刻。有用餐時間時 Now 就是抵達時刻；馬上出發則加上最慢成員的
-// 交通時間（全員到齊才開吃）。距離同 distFactor 從量化圓心起算：排除與快打烊倍率都公開，
-// 用真實圓心等於再開一條旁通道（見 snapCenter）。
+// 交通時間（全員到齊才開吃），距離計算與 distFactor 共用 snapCenter。
 func arrivalAt(r Restaurant, in EngineInput) time.Time {
 	if !in.DepartNow {
 		return in.Now
@@ -597,9 +588,7 @@ func Evaluate(in EngineInput) EngineResult {
 			if e.Factor == "" { // 未知資料可保持 neutral，且不產生虛構 trace。
 				continue
 			}
-			// 計分與 trace 同一個 e：圓心衍生因素的量化已在 snapCenter 做掉，
-			// 這裡不准再有第二個版本——Score → Probability 也是對外的（room_candidates
-			// .probability、HTTP 回應、draws.probabilities），全精度計分等於留側門。
+			// 計分與 trace 共用同一個 e，確保呈現出來的倍率與最終機率一致。
 			c.Score *= e.Mult
 			c.Trace = append(c.Trace, e)
 		}
