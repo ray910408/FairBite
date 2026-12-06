@@ -28,7 +28,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm test
+      - run: npm run test:coverage # 印覆蓋率摘要，不設門檻
       - run: npm run build # tsc -b + vite build
 
   server:
@@ -42,7 +42,17 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::這些檔案沒有 gofmt：$unformatted"
+            echo "ASCII 圖要寫成 doc comment 的 code block（//<tab> 開頭），gofmt 才不會改寫它"
+            exit 1
+          fi
       - run: go vet ./...
+      # 釘版本：跟 go.mod 的 Go 版本一起升
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       # 需要 DB 的整合測試在沒有 TEST_DATABASE_URL 時會自動 skip
       - run: go test -race ./...
 
@@ -89,7 +99,10 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: go test -race ./...
+      # 這裡有 DB，整合測試會真的跑，覆蓋率才完整；只印摘要，不設門檻
+      - run: |
+          go test -race -coverprofile="$RUNNER_TEMP/cover.out" ./...
+          go tool cover -func="$RUNNER_TEMP/cover.out" | tail -1
         working-directory: server
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
