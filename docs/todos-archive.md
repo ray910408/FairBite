@@ -23,6 +23,7 @@
 - **#2 `react-router` RSC 安全漏洞（GHSA-qwww-vcr4-c8h2）** — 已結案：升級至 7.18.2，確認 `npm audit` 無告警。
 - **#3 `rooms` UPDATE 權限過寬與預設 TRUNCATE 權限** — 已結案：`authenticated` 對 `rooms` 的 UPDATE 權限已收窄為欄級（`exploration`、`meal_time`、`cuisine_filter`、後來再加上 `accessibility_mode`），並撤銷 `anon`/`authenticated` 在 `public` schema 的所有 `TRUNCATE` 權限。
 - **#5 `guard_room_columns` 缺少 `SET search_path`** — 已結案：函式已補上 `SET search_path TO 'public'`。
+- **#13 `createRoom` 透傳後端原始錯誤訊息** — 已結案：比照 `joinRoom`，`create_room` 已知的錯誤原文換成畫面用詞，其餘（網路、PostgREST 英文、DB 內部檢查）一律顯示「發起聚餐失敗，請稍後再試」。
 - **#16 搜尋按鈕沒擋連點** — 已結案：前端在 `RoomPage.tsx` 加上 `searchInFlight` ref，後端加上每房 single-flight 保護，E2E 也已驗證連點只會送出一次請求。
 - **#17 首次載入暫時失敗誤顯示「找不到房間」** — 已結案：`useRoom.ts` 區分載入中、查無房間與暫時性錯誤三種狀態，只有真的查無房間才顯示該畫面。
 - **其他測試小項** — 已結案：E2E 補回地圖渲染檢查、`mealTimeForE2E` 補上緩衝時間、移除 `mockdata.go` 中殘留的 `sichuan` 孤兒標籤。
@@ -37,3 +38,7 @@
 - **按「我準備好了」到條件寫完前仍可拖動滑桿** — 已結案：等待條件送出期間表單一併鎖定，失敗或地點變動時才解凍。
 - **加入頁多房籍時「取消並回原房」固定跳回第一間** — 已結案：該按鈕改為只有單一房籍時顯示，多房籍時由各房獨立的「回到 XXX」按鈕返回。
 - **大字級在窄螢幕下步驟列折行排版不均** — 已結案：`RoomHeader.tsx` 的步驟列在容器窄於 `17.75rem` 時改為固定 3+2 網格排版，並對齊房間標頭內距。
+- **LocationPicker 錯誤處理補完** — 已結案：Leaflet 動態載入失敗時在地圖上方顯示說明（獨立於搜尋／定位錯誤，不會被它們清掉）；地點搜尋逾時、離線或回應讀取失敗改成中文提示；錯誤訊息的 `role="alert"` 先前已補上。
+- **登入與註冊分頁切換會帶走密碼欄** — 已結案：切換模式時清空密碼欄（`AuthPage.tsx`）。
+- **多房籍清單排序未固定** — 已結案：`fetchLeaveRooms` 回傳前依房間 id 排序，確認框的排列順序固定。
+- **封鎖網站資料（storage）與加入頁的三個邊界問題** — 已結案：`AuthPage` 讀升級標記改成讀不到就當作沒有，升級寄信前先探測儲存、封鎖時直接說明而不打後端；`GuestRegistrationPrompt` 寫回跳路徑包上 `try/catch`；加入頁多房確認框文案改為「加入新的聚餐會一次全部退出」，送出中停用取消與回房按鈕。

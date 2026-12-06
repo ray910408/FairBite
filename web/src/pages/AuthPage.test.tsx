@@ -441,6 +441,18 @@ describe('訪客登入既有帳號', () => {
     expect(fetchMock).not.toHaveBeenCalledWith('/api/leave', expect.anything())
   })
 
+  it('封鎖網站資料時訪客登入既有帳號仍開離房確認', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    currentUser(GUEST)
+    signedIn(GUEST)
+    await renderAuth()
+    fillLogin('member@example.com')
+    await submit()
+    expect(within(dialog()).getByRole('heading', { name: '切換到既有帳號？' })).toBeTruthy()
+  })
+
   it('離房確認開著時背景 inert；Esc 也能關，關掉後背景恢復', async () => {
     currentUser(GUEST)
     signedIn(GUEST)
@@ -723,6 +735,22 @@ describe('訪客升級成正式帳號', () => {
 
     expect(auth.updateUser).not.toHaveBeenCalled()
     expect(screen.getByRole('alert')).toBeTruthy()
+    expect(submitButton().disabled).toBe(false)
+  })
+
+  it('封鎖網站資料時不打後端升級檢查，直接說明無法註冊', async () => {
+    currentUser(GUEST)
+    signedIn(GUEST)
+    const blocked = () => { throw new DOMException('Blocked', 'SecurityError') }
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
+    await renderAuth('/auth?mode=register')
+    fill('Email', 'guest@gmail.com')
+    await submit()
+
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/auth/validate-upgrade-email', expect.anything())
+    expect(auth.updateUser).not.toHaveBeenCalled()
+    expect(alertText()).toBe('瀏覽器無法儲存網站資料，無法完成註冊；請允許本站儲存資料後再試')
     expect(submitButton().disabled).toBe(false)
   })
 

@@ -18,7 +18,7 @@ function guestUpgradeState(user: User, marker: string | null) {
 }
 
 // 封鎖網站資料時 localStorage 讀取會丟錯：當作沒有升級標記（比照 HomePage）。
-// 寫入標記那一步照常丟錯，升級會停在送驗證信之前
+// 升級寄信前 submit 會先探測寫入，封鎖時直接說明、不打後端
 function readUpgradeMarker(userId: string) {
   try { return localStorage.getItem(`guest-upgrade:${userId}`) } catch { return null }
 }
@@ -126,6 +126,15 @@ export default function AuthPage() {
       }
       if (mode === 'register' && currentUser && (currentUser.is_anonymous || upgrade?.pending)) {
         if (!sessionData.session?.access_token) throw new Error('missing session')
+        // 標記要等後端檢查通過才寫（被拒時不留標記），但封鎖網站資料時那一步必丟錯：
+        // 先探測，免得白打一次後端檢查（MX 查詢、吃限流額度）又只看到籠統的失敗
+        try {
+          localStorage.setItem('storage-probe', '1')
+          localStorage.removeItem('storage-probe')
+        } catch {
+          setError('瀏覽器無法儲存網站資料，無法完成註冊；請允許本站儲存資料後再試')
+          return
+        }
         await validateUpgradeEmail(registrationEmail)
         const emailRedirectTo = `${window.location.origin}${window.location.pathname}${window.location.search}#/auth`
         localStorage.setItem(`guest-upgrade:${currentUser.id}`, registrationEmail.toLowerCase())

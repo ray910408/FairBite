@@ -20,6 +20,8 @@ export default function LocationPicker({ value, onChange, fallbackLabel }: Props
   const [results, setResults] = useState<DeparturePoint[]>([])
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState('')
+  // 地圖載入失敗獨立一份：搜尋／定位開始時清 error 不能把它一起清掉
+  const [mapError, setMapError] = useState('')
   const [locating, setLocating] = useState(false)
   const mapEl = useRef<HTMLDivElement>(null)
   const mapRef = useRef<LeafletMap | null>(null)
@@ -62,9 +64,10 @@ export default function LocationPicker({ value, onChange, fallbackLabel }: Props
       })
       mapRef.current = map
       markerRef.current = marker
+      setMapError('') // 收合後重新展開、這次載入成功
     }).catch(() => {
       // chunk 載入失敗（離線、部署後舊 chunk 不在）：沒有這段只剩一個灰框、沒有任何說明
-      if (!disposed) setError('地圖載入失敗，請重新整理頁面；也可以先用上面的搜尋或目前位置選點')
+      if (!disposed) setMapError('地圖載入失敗，請重新整理頁面；也可以先用上面的搜尋或目前位置選點')
     })
     return () => {
       disposed = true
@@ -182,6 +185,7 @@ export default function LocationPicker({ value, onChange, fallbackLabel }: Props
             disabled={locating} aria-busy={locating}>
             {locating ? <><Spinner className="h-4 w-4" />定位中…</> : '使用目前位置'}
           </button>
+          {mapError && <p role="alert" className="text-xs text-danger">{mapError}</p>}
           {/* isolate：Leaflet 圖層 z-index 400 起跳，不關在地圖裡的話，捲到房間頁的黏底操作列（z-10）底下時會蓋過它 */}
           <div ref={mapEl} className="isolate h-56 w-full overflow-hidden rounded-card border border-border" aria-label="出發點地圖" />
           <p className="text-xs text-fg-muted">搜尋後可拖曳圖釘或點地圖微調</p>

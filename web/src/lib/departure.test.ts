@@ -36,6 +36,11 @@ describe('searchPlaces', () => {
     await expect(searchPlaces('台北車站', TPE)).rejects.toThrow('地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點')
   })
 
+  it('回應 body 讀不出 JSON 時也丟中文錯誤', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>busy</html>')))
+    await expect(searchPlaces('台北車站', TPE)).rejects.toThrow('地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點')
+  })
+
   it('時鐘回跳時等待仍不超過一秒', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 7, 13, 12, 0, 0))

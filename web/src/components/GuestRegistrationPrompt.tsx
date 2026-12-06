@@ -24,7 +24,7 @@ export function GuestRegistrationPrompt({ userId, roomId, open }: { userId: stri
         <button autoFocus type="button" className="btn btn-quiet flex-1" onClick={dismiss}>這次先不要</button>
         <Link className="btn btn-primary flex-1" to="/auth?mode=register"
           onClick={() => {
-            // 封鎖網站資料時寫不進去：照常前往註冊，只是註冊完回首頁而不是回這場聚餐
+            // 寫不進去也照常前往註冊頁：註冊完回首頁而不是回這場聚餐；整個網站資料被封鎖時由註冊頁說明無法完成
             try { sessionStorage.setItem(`guest-upgrade-return:${userId}`, `/room/${roomId}`) } catch { /* 見上 */ }
           }}>
           註冊並保留紀錄

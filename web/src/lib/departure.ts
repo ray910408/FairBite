@@ -3,6 +3,8 @@
 export type DeparturePoint = { lat: number; lng: number; label: string; context?: string }
 
 let lastSearchAt = 0
+// 逾時（TimeoutError）、離線（TypeError: Failed to fetch）、body 讀到一半斷線或回非 JSON 的原文是英文，不直接給使用者看
+const SEARCH_NETWORK_ERROR = '地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點'
 
 // 測試用：模組層 throttle 狀態的唯一重置出口（fake timers 會汙染 lastSearchAt）
 export function _resetSearchThrottleForTests() {
@@ -33,8 +35,7 @@ export async function searchPlaces(query: string, near: { lat: number; lng: numb
   try {
     resp = await fetch(url, { signal: AbortSignal.timeout(5000), headers: { Accept: 'application/json' } })
   } catch {
-    // 逾時（TimeoutError）與離線（TypeError: Failed to fetch）的原文是英文，不直接給使用者看
-    throw new Error('地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點')
+    throw new Error(SEARCH_NETWORK_ERROR)
   }
   if (!resp.ok) throw new Error('地點搜尋暫時無法使用，請稍後再試或改用地圖選點')
   type Row = {
@@ -45,7 +46,8 @@ export async function searchPlaces(query: string, near: { lat: number; lng: numb
       state?: string; province?: string; country?: string; country_code?: string
     }
   }
-  const rows = (await resp.json()) as Row[]
+  // 5 秒逾時也涵蓋讀 body
+  const rows = await (resp.json() as Promise<Row[]>).catch(() => { throw new Error(SEARCH_NETWORK_ERROR) })
   // display_name 前段常是門牌/編號（QA ISSUE-005 的「台北車站，49」）：
   // 主標籤用 name，脈絡改由結構化 address 組裝，缺欄位就少一段。
   // 台灣以外補州/省與國名：同一串結果可能混著台灣與國外的同名地點（如美國多個 Springfield）

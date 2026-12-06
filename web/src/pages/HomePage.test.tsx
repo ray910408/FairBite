@@ -252,6 +252,15 @@ describe('HomePage 錯誤就地顯示（QA ISSUE-003）', () => {
     expect(within(createCard()).getByRole('alert').textContent).toBe('發起聚餐失敗，請稍後再試')
   })
 
+  it('create_room 的「未登入」換成畫面用詞', async () => {
+    rememberDeparture(HERE)
+    mocks.createRoom.mockResolvedValue({ data: null, error: { message: '未登入' } })
+    await renderHome()
+    fireEvent.click(button('發起聚餐'))
+    await settle()
+    expect(within(createCard()).getByRole('alert').textContent).toBe('登入狀態已失效，請重新登入後再試')
+  })
+
   it('一次只掛最近一個動作的錯誤：邀請碼錯誤後改建房，舊橫幅消失', async () => {
     rememberDeparture(HERE)
     mocks.joinRoom.mockResolvedValue({ data: null, error: { message: 'not found' } })
