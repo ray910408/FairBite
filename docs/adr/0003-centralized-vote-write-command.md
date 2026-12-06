@@ -4,7 +4,7 @@
 
 最初的設計是讓前端直接寫入 `votes` 表，靠 RLS 與資料庫 trigger 檢查限額，寫完再另外打一支 `rescore` API 重算機率。但實際實作時發現，一筆投票同時牽涉三件跨列的事情：確認房間目前在 `voting` 階段、連點重送必須冪等、以及每人同房同時生效的否決數不能超過上限（2 個）。這些規則很難靠單純的 `INSERT` 表達清楚，而且「寫票」和「重算」分成兩次請求，中間很容易插進別人的票或房主的抽選。
 
-因此改由 Go API 提供單一端點 `POST /api/rooms/{id}/vote`（傳入 `{restaurant_id, kind: "up" | "veto", op: "cast" | "retract"}`）。後端在同一筆資料庫交易內鎖住房間列，依序檢查房間狀態、處理冪等、驗證否決上限（`VetoQuota = 2`，定義在 `server/weights.go`）、寫入或刪除票列，然後直接重算全房候選機率並落庫。
+因此改由 Go API 提供單一端點 `POST /api/rooms/{id}/vote`（傳入 `{restaurant_id, kind: "up" | "veto", op: "cast" | "retract"}`）。後端在同一筆資料庫交易內鎖住房間列，依序檢查房間狀態、處理冪等、驗證否決上限（`VetoQuota = 2`，定義在 `server/internal/weights/weights.go`）、寫入或刪除票列，然後直接重算全房候選機率並落庫。
 
 同一位成員可以同時對同一家店保有 `up` 和 `veto`（四欄 PK 本來就允許）：`veto` 是可以隨時收回的排除層，不會覆蓋掉原本的 `up`。`votes` 表本身只保留主鍵、外鍵、`kind` 檢查與成員唯讀的 RLS，不再開放前端直接寫入，也不再需要獨立的 `rescore` 端點。
 
@@ -16,7 +16,7 @@
 
 ## 後續影響
 
-- 否決上限等業務常數只維護在 `server/weights.go` 一處，調整規則不需要動資料庫 migration。
+- 否決上限等業務常數只維護在 `server/internal/weights/weights.go` 一處，調整規則不需要動資料庫 migration。
 - 前端不需要處理主鍵衝突或複雜的樂觀更新回滾；API 回傳的結果仍是正式合約的一部分，但目前前端成功後直接仰賴 Realtime 事件與重抓來保持同步。
 - 每次投票會多一次 Go 請求，且同房投票會由房間列鎖排隊處理；以一般聚餐房間人數（上限 20 人）來說完全夠用。
 - `votes` 的寫入只剩 Go 的 service role 一條路，階段、冪等與限額的測試責任集中在 Go 的 handler 測試中。

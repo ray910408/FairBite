@@ -7,7 +7,7 @@
 - **Google 假日／特別營業時間與 30 天快取衝突**
   `currentOpeningHours` 屬於特定日期的營業資訊，和現有 30 天快取策略衝突。目前接受使用 `regularOpeningHours` 在國定假日時可能產生的誤差；未來要支援假日營業時間，需要另外設計短效快取。
 - **晚餐與其他時段的菜系加成**
-  `hotpot` 已經有真實的 Google 類型映射，前置條件算滿足，但要不要替晚餐等時段打開對應的菜系加成仍是獨立的產品決定（相關備註在 `server/weights.go`）。
+  `hotpot` 已經有真實的 Google 類型映射，前置條件算滿足，但要不要替晚餐等時段打開對應的菜系加成仍是獨立的產品決定（相關備註在 `server/internal/weights/weights.go`）。
 - **無名店的連鎖去重碰撞**
   如果店家缺少 `displayName`，`chainKey("")` 會把它們通通合併成同一家。Google Places 回傳缺店名的機率很低，但修起來很簡單：key 為空時跳過合併即可。
 - **舊飲食禁忌清理（ADR-0001 Stage B2）**

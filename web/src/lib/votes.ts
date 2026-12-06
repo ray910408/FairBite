@@ -1,6 +1,6 @@
 import type { VoteRow } from './types'
 
-export const VETO_QUOTA = 2 // 鏡射 server/weights.go VetoQuota——client 側唯一鏡本
+export const VETO_QUOTA = 2 // 鏡射 server/internal/weights/weights.go VetoQuota——client 側唯一鏡本
 
 export function hasMyVote(votes: VoteRow[], uid: string, rid: string, kind: VoteRow['kind']): boolean {
   return votes.some(v => v.user_id === uid && v.restaurant_id === rid && v.kind === kind)

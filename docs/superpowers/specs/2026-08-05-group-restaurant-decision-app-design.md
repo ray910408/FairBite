@@ -122,7 +122,7 @@ flowchart TB
 ]
 ```
 
-所有倍率、金額換算、時間門檻與 EMA 係數都集中在 `server/weights.go`。
+所有倍率、金額換算、時間門檻與 EMA 係數都集中在 `server/internal/weights/weights.go`。
 
 ## 6. 房間狀態機（現行完整流程）
 
