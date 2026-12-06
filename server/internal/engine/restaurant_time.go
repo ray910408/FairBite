@@ -4,6 +4,7 @@ import (
 	"log"
 	"sync"
 	"time"
+	_ "time/tzdata" // engine 自己帶時區資料，不靠 main 或系統 zoneinfo
 
 	"server/internal/places"
 )
