@@ -1,10 +1,13 @@
-package main
+package places
 
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"time"
+
+	"server/internal/weights"
 )
 
 type OpeningHours map[string][][2]int
@@ -106,7 +109,7 @@ type PlacesSearchResult struct {
 	// UnfulfilledTerms：本次要求了、但重試後仍未成功的定向檢索詞。
 	// 菜系失敗只是少了補召回（spec §7 容忍不降級）；嚴格禁忌（DietaryRequires）失敗
 	// 卻等於該成員零候選，而漂移閘門比對的是「要求的詞」不是「成功的詞」，攔不到。
-	// handler 用它把「檢索失敗」與「真的沒有」在 422 回應裡分開：以 strictDietaryTerms
+	// handler 用它把「檢索失敗」與「真的沒有」在 422 回應裡分開：以 StrictDietaryTerms
 	// 篩出嚴格禁忌子集後放進 unfulfilled_dietary_terms，菜系詞留在這裡只供 log 與測試。
 	UnfulfilledTerms []string
 }
@@ -127,6 +130,11 @@ func Haversine(lat1, lng1, lat2, lng2 float64) float64 {
 	return 2 * r * math.Asin(math.Sqrt(a))
 }
 
+// hasTag 同 engine 的 hasTag：一行 helper 兩個套件各留一份，不為它多開 export。
+func hasTag(tags []string, want string) bool {
+	return slices.Contains(tags, want)
+}
+
 type mockProvider struct{}
 
 func NewMockProvider() PlacesProvider { return mockProvider{} }
@@ -143,7 +151,7 @@ func (mockProvider) SearchNearby(_ context.Context, lat, lng float64, radiusM in
 		r.TimeZone = "Asia/Taipei" // mock 店全在台北，不隨 APP_TZ 漂移
 		for _, c := range cuisines {
 			// 自訂菜系沒有 tag 可比，以店名包含原文模擬 Google 的文字檢索
-			text, custom := strings.CutPrefix(c, CustomCuisinePrefix)
+			text, custom := strings.CutPrefix(c, weights.CustomCuisinePrefix)
 			if hasTag(r.CuisineTags, c) || custom && strings.Contains(r.Name, text) {
 				r.QueryMatches = append(r.QueryMatches, c)
 			}

@@ -6,6 +6,9 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"server/internal/engine"
+	"server/internal/places"
 )
 
 func TestLoadSatisfaction(t *testing.T) {
@@ -131,12 +134,12 @@ func TestRecordDecisionWritesPrefHit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	members := []Member{
+	members := []engine.Member{
 		{UserID: ids[0], Cuisines: []string{"japanese"}},  // 命中 → 1
 		{UserID: ids[1], Cuisines: []string{"taiwanese"}}, // 未命中 → 0
 		{UserID: ids[2], Cuisines: nil},                   // 空偏好 → null（無樣本，D22）
 	}
-	winner := Restaurant{ID: rid, CuisineTags: []string{"japanese"}}
+	winner := places.Restaurant{ID: rid, CuisineTags: []string{"japanese"}}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -174,8 +177,8 @@ func TestRecordDecisionWritesPrefHit(t *testing.T) {
 }
 
 func TestPrefHitCountsQueryMatches(t *testing.T) {
-	m := Member{UserID: "u1", Cuisines: []string{"ramen"}}
-	winner := Restaurant{ID: "r1", QueryMatches: []string{"ramen"}}
+	m := engine.Member{UserID: "u1", Cuisines: []string{"ramen"}}
+	winner := places.Restaurant{ID: "r1", QueryMatches: []string{"ramen"}}
 	if v, ok := prefHit(m, winner); !ok || v != 1 {
 		t.Fatalf("prefHit = (%v,%v), want (1,true)——滿足度樣本吃 query_match（決策 #8）", v, ok)
 	}

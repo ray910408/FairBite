@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"testing"
+
+	"server/internal/engine"
+	"server/internal/places"
 )
 
 func TestDietaryLegacyHalalFromDatabaseIsIgnored(t *testing.T) {
@@ -51,44 +54,15 @@ func TestDietaryLegacyHalalFromDatabaseIsIgnored(t *testing.T) {
 	if len(members) != 1 || len(members[0].Dietary) != 1 || members[0].Dietary[0] != "halal" {
 		t.Fatalf("舊 halal 字串必須能從 DB 正常載入，got %+v", members)
 	}
-	result := Evaluate(EngineInput{
-		Restaurants: []Restaurant{{
+	result := engine.Evaluate(engine.EngineInput{
+		Restaurants: []places.Restaurant{{
 			PlaceID: "legacy-halal-compatible", Name: "一般餐廳", CuisineTags: []string{"taiwanese"},
-			PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
+			PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}),
 		}},
 		Members: members, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 	})
 	if len(result.Kept) != 1 || len(result.Excluded) != 0 {
 		t.Fatalf("已移除的舊 halal 值必須視為未知 neutral，不得錯誤排除：kept=%+v excluded=%+v",
 			result.Kept, result.Excluded)
-	}
-}
-
-func TestLegacyUnsupportedDietaryValuesAreIgnored(t *testing.T) {
-	restaurant := Restaurant{
-		PlaceID: "legacy-compatible", Name: "一般餐廳",
-		CuisineTags: []string{"steak", "beef_noodle", "ramen", "dimsum"},
-		PriceLevel:  1, Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
-	}
-	for _, tc := range []struct {
-		name    string
-		dietary []string
-	}{
-		{"only_no_beef", []string{"no_beef"}},
-		{"only_no_pork", []string{"no_pork"}},
-		{"mixed_no_beef_no_pork", []string{"no_beef", "no_pork"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result := Evaluate(EngineInput{
-				Restaurants: []Restaurant{restaurant},
-				Members: []Member{{UserID: "legacy", DisplayName: "舊資料", BudgetMax: 1600,
-					Dietary: tc.dietary, MaxDistanceM: 3000, Transport: "walking"}},
-				Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
-			})
-			if len(result.Kept) != 1 || len(result.Excluded) != 0 {
-				t.Fatalf("舊 unsupported dietary 值須安全忽略：dietary=%v kept=%+v excluded=%+v",
-					tc.dietary, result.Kept, result.Excluded)
-			}
-		})
 	}
 }

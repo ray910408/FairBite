@@ -1,14 +1,16 @@
-package main
+package engine
 
 import (
 	"math"
 	"testing"
+
+	"server/internal/places"
 )
 
 func cands(ps ...float64) []Candidate {
 	out := make([]Candidate, len(ps))
 	for i, p := range ps {
-		out[i] = Candidate{Restaurant: Restaurant{PlaceID: string(rune('a' + i))}, Probability: p}
+		out[i] = Candidate{Restaurant: places.Restaurant{PlaceID: string(rune('a' + i))}, Probability: p}
 	}
 	return out
 }

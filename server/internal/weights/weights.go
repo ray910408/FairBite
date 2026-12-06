@@ -1,4 +1,4 @@
-package main
+package weights
 
 import (
 	"strings"
@@ -29,7 +29,7 @@ func BudgetMaxGooglePriceLevel(budgetMax int) int {
 
 // 定向檢索的查詢詞（Round 3 spec §5.2）。表內 key 有兩類：CUISINE_OPTIONS 的 cuisine key，
 // 以及 DietaryRequires 的嚴格禁忌 key（2026-08-16 起）；第三類自訂菜系不在表內，見下方
-// cuisineSearchQueries。三類都由 cuisineUnion 統一產出，送進 SearchNearby 的同一支 fan-out。
+// SearchQueriesFor。三類都由 CuisineUnion 統一產出，送進 SearchNearby 的同一支 fan-out。
 // 查詢詞是檢索召回用，不是分類判準；調詞只影響召回率，正確性仍由候選管線把關。
 var CuisineSearchQueries = map[string][]string{
 	"taiwanese": {"台式料理", "台灣小吃"},
@@ -38,9 +38,9 @@ var CuisineSearchQueries = map[string][]string{
 	"indian": {"印度料理"}, "hotpot": {"火鍋"}, "seafood": {"海鮮餐廳"},
 	"ramen": {"拉麵"}, "dessert": {"甜點"}, "light_meal": {"輕食"}, "breakfast": {"早午餐"},
 	// vegetarian 不是 CUISINE_OPTIONS 的選項，而是 DietaryRequires 的嚴格禁忌；
-	// 放在這裡是因為 SearchNearby 的 fan-out 以 cuisineUnion 的元素查表，
-	// 由 cuisineUnion 負責在有成員勾素食時把這個 key 放進去（engine.go）。
-	// 由此產生的 QueryMatches 值為 "vegetarian"，不會被 memberLikes 讀到
+	// 放在這裡是因為 SearchNearby 的 fan-out 以 CuisineUnion 的元素查表，
+	// 由 CuisineUnion 負責在有成員勾素食時把這個 key 放進去（engine.go）。
+	// 由此產生的 QueryMatches 值為 "vegetarian"，不會被 MemberLikes 讀到
 	// （它只走 m.Cuisines），也不會讓 DietaryRequires 誤放行（那只讀 canonical tags）。
 	"vegetarian": {"素食"},
 }
@@ -50,8 +50,8 @@ var CuisineSearchQueries = map[string][]string{
 // 原文直接當查詢詞，命中只以查詢命中生效；不在 HotMealCuisines，衝突防護不適用。
 const CustomCuisinePrefix = "custom:"
 
-// cuisineSearchQueries：SearchNearby fan-out 與額度預估共用的查表，兩邊對「哪些詞會打付費檢索」不得分岔。
-func cuisineSearchQueries(c string) []string {
+// SearchQueriesFor：SearchNearby fan-out 與額度預估共用的查表，兩邊對「哪些詞會打付費檢索」不得分岔。
+func SearchQueriesFor(c string) []string {
 	if text, ok := strings.CutPrefix(c, CustomCuisinePrefix); ok {
 		return []string{text}
 	}

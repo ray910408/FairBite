@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"server/internal/weights"
 )
 
 // castVote 錯誤模式：handler 據此對映 HTTP 狀態。
@@ -55,7 +57,7 @@ func castVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteComman
 				  and restaurant_id <> $3`, roomID, uid, cmd.RestaurantID).Scan(&vetoes); err != nil {
 				return 0, fmt.Errorf("計算否決額度: %w", err)
 			}
-			if vetoes >= VetoQuota {
+			if vetoes >= weights.VetoQuota {
 				return 0, ErrVetoQuotaExceeded
 			}
 		}
@@ -76,5 +78,5 @@ func castVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteComman
 		where room_id = $1 and user_id = $2 and kind = 'veto'`, roomID, uid).Scan(&vetoes); err != nil {
 		return 0, fmt.Errorf("計算剩餘否決: %w", err)
 	}
-	return VetoQuota - vetoes, nil
+	return weights.VetoQuota - vetoes, nil
 }

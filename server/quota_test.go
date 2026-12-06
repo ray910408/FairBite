@@ -15,6 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/places"
+	"server/internal/weights"
 )
 
 func TestGoogleSearchRequestBudget(t *testing.T) {
@@ -39,7 +42,7 @@ func TestGoogleSearchRequestBudget(t *testing.T) {
 func TestGoogleSearchBudgetCoversActualFanout(t *testing.T) {
 	var calls, nearby atomic.Int32
 	taiwaneseQueries := map[string]bool{}
-	for _, query := range CuisineSearchQueries["taiwanese"] {
+	for _, query := range weights.CuisineSearchQueries["taiwanese"] {
 		taiwaneseQueries[query] = true
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,11 +71,11 @@ func TestGoogleSearchBudgetCoversActualFanout(t *testing.T) {
 	}))
 	defer upstream.Close()
 	var terms []string
-	for term := range CuisineSearchQueries {
+	for term := range weights.CuisineSearchQueries {
 		terms = append(terms, term, term)
 	}
 	terms = append(terms, "unknown", "custom:泰式")
-	if _, err := NewGooglePlacesProvider("test", upstream.URL).SearchNearby(context.Background(), 25, 121, 800, terms); err != nil {
+	if _, err := places.NewGooglePlacesProvider("test", upstream.URL).SearchNearby(context.Background(), 25, 121, 800, terms); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := int(calls.Load()), googleSearchRequestBudget(terms); got != want {

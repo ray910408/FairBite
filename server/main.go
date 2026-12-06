@@ -11,6 +11,9 @@ import (
 	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/places"
+	"server/internal/weights"
 )
 
 func jsonError(w http.ResponseWriter, code int, msg string) {
@@ -70,9 +73,9 @@ func main() {
 	if port == "" {
 		port = "8787"
 	}
-	provider := NewMockProvider()
+	provider := places.NewMockProvider()
 	if key := os.Getenv("GOOGLE_PLACES_API_KEY"); key != "" {
-		provider = NewGooglePlacesProvider(key, "")
+		provider = places.NewGooglePlacesProvider(key, "")
 		log.Print("places provider: google")
 	} else {
 		log.Print("places provider: mock（設 GOOGLE_PLACES_API_KEY 切換真 API）")
@@ -80,7 +83,7 @@ func main() {
 	log.Printf("listening on :%s", port)
 	srv := &http.Server{
 		Addr:    ":" + port,
-		Handler: buildRoutes(verifier, pool, provider, NewOpenMeteoProvider(""), newLimiterStore(RateLimitPerSec, RateLimitBurst)),
+		Handler: buildRoutes(verifier, pool, provider, NewOpenMeteoProvider(""), newLimiterStore(weights.RateLimitPerSec, weights.RateLimitBurst)),
 		// 驗身前就能佔住連線的慢速 header／body（Slowloris）要有上限；WriteTimeout 要蓋過 search 的 45 秒 deadline
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

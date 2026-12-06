@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/places"
 )
 
 type relocatingSearchProvider struct {
@@ -20,15 +22,15 @@ type relocatingSearchProvider struct {
 	relocate     bool
 	changeCenter bool
 	deleteRoom   bool // 唯一成員在 Places 呼叫期間從另一個分頁退房，房間跟著刪掉
-	found        []Restaurant
+	found        []places.Restaurant
 }
 
 func (relocatingSearchProvider) Source() string { return "mock" }
 
-func (p relocatingSearchProvider) SearchNearby(ctx context.Context, _, _ float64, _ int, _ []string) (PlacesSearchResult, error) {
+func (p relocatingSearchProvider) SearchNearby(ctx context.Context, _, _ float64, _ int, _ []string) (places.PlacesSearchResult, error) {
 	if p.deleteRoom {
 		if _, err := p.pool.Exec(ctx, `delete from rooms where id=$1`, p.roomID); err != nil {
-			return PlacesSearchResult{}, err
+			return places.PlacesSearchResult{}, err
 		}
 	}
 	if p.relocate {
@@ -36,13 +38,13 @@ func (p relocatingSearchProvider) SearchNearby(ctx context.Context, _, _ float64
 			set search_version=search_version+1,
 			center_lat=case when $2 then -49 else center_lat end
 			where id=$1`, p.roomID, p.changeCenter); err != nil {
-			return PlacesSearchResult{}, err
+			return places.PlacesSearchResult{}, err
 		}
 	}
 	if p.fail {
-		return PlacesSearchResult{}, errors.New("simulated outage after relocation")
+		return places.PlacesSearchResult{}, errors.New("simulated outage after relocation")
 	}
-	return PlacesSearchResult{Restaurants: p.found}, nil
+	return places.PlacesSearchResult{Restaurants: p.found}, nil
 }
 
 func seedLocationRoom(t *testing.T, count int) (*pgxpool.Pool, string, []string) {
@@ -240,7 +242,7 @@ func TestHandleSearchRejectsSameCenterNewRound(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	h := newTestAppWithProvider(t, pool, pausedSearchProvider{
-		started: started, release: release, inner: NewMockProvider(),
+		started: started, release: release, inner: places.NewMockProvider(),
 	})
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -338,13 +340,13 @@ func TestHandleSearchRoomDeletedDuringSearchReturns404(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		fail  bool
-		found []Restaurant
+		found []places.Restaurant
 	}{
 		{name: "empty result"},
 		{name: "provider failure without cache", fail: true},
-		{name: "with restaurants", found: []Restaurant{{
+		{name: "with restaurants", found: []places.Restaurant{{
 			PlaceID: placeID, Name: "搜尋中刪房測試", PrimaryType: "restaurant", PriceLevel: 1,
-			Lat: -50, Lng: -140, Hours: daily([2]int{0, 1440}),
+			Lat: -50, Lng: -140, Hours: places.Daily([2]int{0, 1440}),
 		}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
