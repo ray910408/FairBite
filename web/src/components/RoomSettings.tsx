@@ -40,16 +40,9 @@ export function RoomSettingsSummary({ room }: { room: Room }) {
   )
 }
 
-// 用餐時間草稿（editingCustom／draftHH／draftMM）是 RoomPage 的 state：寫入失敗時佇列要把它還原
-export function MealTimeSetting({ room, searching, settings,
-  editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM }: SettingProps & {
-  editingCustom: boolean
-  setEditingCustom: (editing: boolean) => void
-  draftHH: string
-  setDraftHH: (hh: string) => void
-  draftMM: string
-  setDraftMM: (mm: string) => void
-}) {
+// 用餐時間草稿（editingCustom／draftHH／draftMM）在 useRoomSettingsWrites：寫入失敗時佇列要把它還原
+export function MealTimeSetting({ room, searching, settings }: SettingProps) {
+  const { editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM } = settings
   return (
     <section className="card animate-rise">
       <h2 className="mb-1 text-sm font-semibold text-fg-muted">用餐時間</h2>
