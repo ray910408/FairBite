@@ -21,6 +21,8 @@ type Props = {
 // 確認鈕只在有東西可確認時出現：換地點一定要選新點；lobby 要選了和現任不同的點。
 // 現任＝本機記得的出發點，確認成功後 saveRoomDeparture 寫入 → 按鈕自動收起，
 // 不留一顆再按就把全員準備歸零的按鈕（relocation.go 會遞增 search_version）
+// 匯出給單元測試直接測；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
+// eslint-disable-next-line react/only-export-components
 export function showLocationConfirm(status: Props['status'], point: DeparturePoint | null,
   current: DeparturePoint | null) {
   if (status === 'relocating') return true

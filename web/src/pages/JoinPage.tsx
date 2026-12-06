@@ -12,6 +12,8 @@ import type { LeaveTarget } from '../lib/roomMembership'
 
 type InviteRow = { room_id: string; status: string; is_member: boolean }
 
+// 匯出給單元測試直接測；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
+// eslint-disable-next-line react/only-export-components
 export function validGuestNickname(value: string) {
   const trimmed = value.trim()
   return trimmed.length > 0 && [...trimmed].length <= 80
