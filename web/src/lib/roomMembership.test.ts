@@ -153,3 +153,14 @@ it('fetchLeaveRooms 帶回每間房的殘留判定', async () => {
   const rooms = await fetchLeaveRooms()
   expect(rooms?.map(r => [r.id, r.stale])).toEqual([['r1', true], ['r2', false]])
 })
+
+it('fetchLeaveRooms 不論回傳順序都依房間 id 排序，同房列合併計人數', async () => {
+  mocks.getUid.mockReset().mockResolvedValue('me')
+  const now = new Date().toISOString()
+  const row = (id: string) => ({ room_id: id, rooms: { code: id.toUpperCase(), status: 'lobby', host_id: 'x', created_at: now, meal_time: null } })
+  mocks.from.mockReset().mockReturnValue({
+    select: () => Promise.resolve({ data: [row('r3'), row('r1'), row('r3'), row('r2')], error: null }),
+  })
+  const rooms = await fetchLeaveRooms()
+  expect(rooms?.map(r => [r.id, r.memberCount])).toEqual([['r1', 1], ['r2', 1], ['r3', 2]])
+})

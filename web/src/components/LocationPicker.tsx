@@ -62,6 +62,9 @@ export default function LocationPicker({ value, onChange, fallbackLabel }: Props
       })
       mapRef.current = map
       markerRef.current = marker
+    }).catch(() => {
+      // chunk 載入失敗（離線、部署後舊 chunk 不在）：沒有這段只剩一個灰框、沒有任何說明
+      if (!disposed) setError('地圖載入失敗，請重新整理頁面；也可以先用上面的搜尋或目前位置選點')
     })
     return () => {
       disposed = true

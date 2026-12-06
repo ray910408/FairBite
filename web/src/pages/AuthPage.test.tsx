@@ -257,6 +257,17 @@ describe('驗證信回跳', () => {
     expect(landed()).toBe('到了 /（REPLACE）')
   })
 
+  // 封鎖網站資料時讀升級標記會丟錯：當作沒有標記，不能讓整段回跳處理被 .catch 吞掉
+  it('封鎖網站資料時同瀏覽器點確認信仍進首頁', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    emailCallback.pending = true
+    signedIn({ id: 'new-user', is_anonymous: false, email: 'new@gmail.com', email_confirmed_at: CONFIRMED_AT })
+    await renderAuth()
+    expect(landed()).toBe('到了 /（REPLACE）')
+  })
+
   it('訪客升級的確認信回跳：留在本頁設定密碼，不進首頁', async () => {
     emailCallback.pending = true
     const confirmed = upgrading('guest@gmail.com', CONFIRMED_AT)

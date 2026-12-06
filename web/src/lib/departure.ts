@@ -29,7 +29,13 @@ export async function searchPlaces(query: string, near: { lat: number; lng: numb
     q: query, format: 'jsonv2', limit: '5', 'accept-language': 'zh-TW', addressdetails: '1',
     viewbox: [clamp(x - d, 180), clamp(y + d, 90), clamp(x + d, 180), clamp(y - d, 90)].map(v => v.toFixed(2)).join(','),
   })
-  const resp = await fetch(url, { signal: AbortSignal.timeout(5000), headers: { Accept: 'application/json' } })
+  let resp: Response
+  try {
+    resp = await fetch(url, { signal: AbortSignal.timeout(5000), headers: { Accept: 'application/json' } })
+  } catch {
+    // 逾時（TimeoutError）與離線（TypeError: Failed to fetch）的原文是英文，不直接給使用者看
+    throw new Error('地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點')
+  }
   if (!resp.ok) throw new Error('地點搜尋暫時無法使用，請稍後再試或改用地圖選點')
   type Row = {
     lat: string; lon: string; name?: string; display_name: string
