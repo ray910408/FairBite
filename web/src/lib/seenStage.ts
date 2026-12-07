@@ -1,6 +1,6 @@
 import type { Room } from './types'
 
-// 這台裝置最後看到的房間階段與 search_version。RoomPage 的換階段 effect 剛掛載時沒有「上一個階段」，
+// 這台裝置最後看到的房間階段與 search_version。useStageTransition 的換階段 effect 剛掛載時沒有「上一個階段」，
 // 拿這個來比，才分得出「離開時還在抽中待確認、回來已經回到準備階段」（候選排光）：
 // 伺服器沒有記回到 lobby 的原因，修改條件、換地點也會回到 lobby
 export type SeenStage = { status: Room['status']; searchVersion: number }

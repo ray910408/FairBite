@@ -90,28 +90,28 @@ var googleTypeTags = map[string][]string{
 var googleTypesDeliberatelyUnmapped = map[string]string{
 	"noodle_shop":               "台式麵店與拉麵店共用此 type（ADR-0006 明列此例）；廣義訊號不產窄義 tag",
 	"chinese_noodle_restaurant": "同 noodle_shop：台/中/港麵食共用",
-	"chinese_restaurant":       "2026-08-16 實測 165 家：15% 台菜、14% 港式、72% 無從分辨——" +
+	"chinese_restaurant": "2026-08-16 實測 165 家：15% 台菜、14% 港式、72% 無從分辨——" +
 		"精確訊號改用 taiwanese_restaurant，餘者交由 query match",
-	"asian_restaurant":          "涵蓋全亞洲，無對應窄義 cuisine",
-	"bistro":                    "2026-08-16 實測含韓式酒館、法式小館、台式餐酒館——無單一歸屬",
-	"dumpling_restaurant":       "台式水餃與上海小籠共用",
-	"cafeteria":                 "自助餐，菜系不定",
-	"buffet_restaurant":         "吃到飽，菜系不定",
-	"chicken_restaurant":        "鹹酥雞、美式炸雞、雞湯共用，無對應 cuisine option",
-	"chicken_wings_restaurant":  "同 chicken_restaurant",
-	"kebab_shop":                "無對應 cuisine option",
-	"bar":                       "非供餐場所；meal gate 已擋，這裡只是登記已看過",
-	"thai_restaurant":           "CUISINE_OPTIONS 無泰式；新增選項屬產品決策",
-	"malaysian_restaurant":      "同 thai_restaurant",
-	"australian_restaurant":     "同 thai_restaurant",
-	"hawaiian_restaurant":       "同 thai_restaurant",
-	"vietnamese_restaurant":     "同 thai_restaurant",
-	"indonesian_restaurant":     "同 thai_restaurant",
-	"pakistani_restaurant":      "與 indian 菜系相鄰但不同源，不擅自併入",
-	"restaurant":                "Google 的通用餐飲分類，不帶菜系訊號",
-	"food":                      "同 restaurant：通用分類",
-	"point_of_interest":         "Google 的地點通用分類，與餐飲無關",
-	"establishment":             "同 point_of_interest：通用分類",
+	"asian_restaurant":         "涵蓋全亞洲，無對應窄義 cuisine",
+	"bistro":                   "2026-08-16 實測含韓式酒館、法式小館、台式餐酒館——無單一歸屬",
+	"dumpling_restaurant":      "台式水餃與上海小籠共用",
+	"cafeteria":                "自助餐，菜系不定",
+	"buffet_restaurant":        "吃到飽，菜系不定",
+	"chicken_restaurant":       "鹹酥雞、美式炸雞、雞湯共用，無對應 cuisine option",
+	"chicken_wings_restaurant": "同 chicken_restaurant",
+	"kebab_shop":               "無對應 cuisine option",
+	"bar":                      "非供餐場所；meal gate 已擋，這裡只是登記已看過",
+	"thai_restaurant":          "CUISINE_OPTIONS 無泰式；新增選項屬產品決策",
+	"malaysian_restaurant":     "同 thai_restaurant",
+	"australian_restaurant":    "同 thai_restaurant",
+	"hawaiian_restaurant":      "同 thai_restaurant",
+	"vietnamese_restaurant":    "同 thai_restaurant",
+	"indonesian_restaurant":    "同 thai_restaurant",
+	"pakistani_restaurant":     "與 indian 菜系相鄰但不同源，不擅自併入",
+	"restaurant":               "Google 的通用餐飲分類，不帶菜系訊號",
+	"food":                     "同 restaurant：通用分類",
+	"point_of_interest":        "Google 的地點通用分類，與餐飲無關",
+	"establishment":            "同 point_of_interest：通用分類",
 }
 
 // foreignCuisinePrimaryTypes：國別明確、但 CUISINE_OPTIONS 沒有對應選項的 primaryType。
@@ -486,29 +486,31 @@ func (g *googleProvider) taiwaneseTextSearch(ctx context.Context, lat, lng float
 	return out
 }
 
-// handleSearch（host 按「開始搜尋餐廳」）          Google Places API (New)
-//   │ members(call-time) → CuisineUnion(K 個菜系 ＋ 嚴格禁忌檢索詞)
-//   ▼
-// SearchNearby(lat, lng, radiusM, cuisines)
-//   ├─ searchNearby ────────────────────────────► 20 筆熱門（圓形 locationRestriction）
-//   │    └─ 失敗（重試×2 後）→ 取消在途 text → 整體 error → handler 走 30 天快取 fallback（text 結果全棄）
-//   ├─ ∥ textSearch("拉麵") ─────────────────────► ≤15 筆語意相關（pageSize 15，eng review 6）
-//   ├─ ∥ textSearch("火鍋") … K 支並行 ──────────►（locationBias 圓＋haversine 硬過濾 radiusM 外）
-//   ├─ ∥ textSearch("素食")（僅當有成員勾嚴格禁忌）──►（QueryMatches 標 "vegetarian"，
-//   │                                                   MemberLikes 與 DietaryRequires 都不讀它）
-//   │    ├─ meal gate：IsMealPrimaryType fail-closed（拒者入 RejectedPlaceIDs）
-//   │    ├─ 衝突防護：熱食遇甜品專門／純輕飲／他國 primaryType 拒 match；dessert 只拒 canonical 熱食 tag（店保留、match 不標）
-//   │    └─ 失敗（重試×2 後）→ log 容忍並記入 UnfulfilledTerms，其餘支照常（部分成功不降級）
-//   ▼
-// merge by place_id：QueryMatches 聯集；RejectedPlaceIDs 聯集去重
-//   → dedupeChains：同 chainKey（連鎖）只留離圓心最近分店、matches 聯集（不進 Rejected；落選歇業分店→DiscardedClosed 供 tombstone）
-//   → QueryMatches sort（決定性）
-//   ▼
-// closed→tombstone／rejected→逐出 ▶ 快取交易先 commit（restaurants upsert；QueryMatches 不落快取）
-//   ▼
-// 候選交易：freeze（tx 內重讀 cuisine_filter＋成員、半徑收斂、檢索詞漂移：菜系吃過濾閘門／嚴格禁忌不吃）
-//   → Evaluate（MemberLikes = tags ∪ query_matches；cuisine_filter=true 時菜系為硬性條件 kind "cuisine"）
-//   → ReplaceCandidates（query_matches 隨 kept/excluded 列落 room_candidates）→ rescore/draw 讀同欄位回圈
+// SearchNearby 在搜尋流程中的位置（上下游資料流）：
+//
+//	handleSearch（host 按「開始搜尋餐廳」）          Google Places API (New)
+//	  │ members(call-time) → CuisineUnion(K 個菜系 ＋ 嚴格禁忌檢索詞)
+//	  ▼
+//	SearchNearby(lat, lng, radiusM, cuisines)
+//	  ├─ searchNearby ────────────────────────────► 20 筆熱門（圓形 locationRestriction）
+//	  │    └─ 失敗（重試×2 後）→ 取消在途 text → 整體 error → handler 走 30 天快取 fallback（text 結果全棄）
+//	  ├─ ∥ textSearch("拉麵") ─────────────────────► ≤15 筆語意相關（pageSize 15，eng review 6）
+//	  ├─ ∥ textSearch("火鍋") … K 支並行 ──────────►（locationBias 圓＋haversine 硬過濾 radiusM 外）
+//	  ├─ ∥ textSearch("素食")（僅當有成員勾嚴格禁忌）──►（QueryMatches 標 "vegetarian"，
+//	  │                                                   MemberLikes 與 DietaryRequires 都不讀它）
+//	  │    ├─ meal gate：IsMealPrimaryType fail-closed（拒者入 RejectedPlaceIDs）
+//	  │    ├─ 衝突防護：熱食遇甜品專門／純輕飲／他國 primaryType 拒 match；dessert 只拒 canonical 熱食 tag（店保留、match 不標）
+//	  │    └─ 失敗（重試×2 後）→ log 容忍並記入 UnfulfilledTerms，其餘支照常（部分成功不降級）
+//	  ▼
+//	merge by place_id：QueryMatches 聯集；RejectedPlaceIDs 聯集去重
+//	  → dedupeChains：同 chainKey（連鎖）只留離圓心最近分店、matches 聯集（不進 Rejected；落選歇業分店→DiscardedClosed 供 tombstone）
+//	  → QueryMatches sort（決定性）
+//	  ▼
+//	closed→tombstone／rejected→逐出 ▶ 快取交易先 commit（restaurants upsert；QueryMatches 不落快取）
+//	  ▼
+//	候選交易：freeze（tx 內重讀 cuisine_filter＋成員、半徑收斂、檢索詞漂移：菜系吃過濾閘門／嚴格禁忌不吃）
+//	  → Evaluate（MemberLikes = tags ∪ query_matches；cuisine_filter=true 時菜系為硬性條件 kind "cuisine"）
+//	  → ReplaceCandidates（query_matches 隨 kept/excluded 列落 room_candidates）→ rescore/draw 讀同欄位回圈
 func (g *googleProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (PlacesSearchResult, error) {
 	textCtx, cancelText := context.WithCancel(ctx)
 	defer cancelText()

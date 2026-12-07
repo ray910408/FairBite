@@ -5,6 +5,8 @@ const W = 320
 const H = 120
 const PAD = 16 // 左側 ★5／★1 標籤需要的空間
 
+// 匯出給單元測試直接測；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
+// eslint-disable-next-line react/only-export-components
 export function trendPoints(ratings: number[], w = W, h = H, pad = PAD): { x: number; y: number }[] {
   if (ratings.length < 2) return []
   const step = (w - pad * 2) / (ratings.length - 1)

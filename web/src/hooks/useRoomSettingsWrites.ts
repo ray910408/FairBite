@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { buildMealTimeISO } from '../lib/mealTime'
 import { supabase } from '../lib/supabase'
 import type { Room } from '../lib/types'
@@ -8,16 +8,29 @@ type RoomSettingPatch = Partial<Pick<Room, 'exploration' | 'meal_time' | 'cuisin
 export type RoomSettingsWrites = ReturnType<typeof useRoomSettingsWrites>
 
 // 房主在 lobby 改的房間層設定（探索檔位／用餐時間／菜系過濾／無障礙模式）的寫入佇列：全部排進同一條
-// chain 依序寫入、用餐時間 debounce 400ms，任一欄位寫入失敗就關住搜尋閘門，直到該欄位重試成功。
-// 錯誤訊息、閘門與用餐時間草稿都是 RoomPage 的 state，由呼叫端傳 setter 進來，本 hook 只開 ref。
-// 這原本是為了依呼叫順序 mock useState 的舊 RoomPage 測試（hook 多開一個 state 就擠動索引）；那支測試已改成
-// 行為導向，這個限制已經沒有理由，閘門與草稿可以收進本 hook（錯誤訊息是頁首各動作共用的橫幅，仍留在頁面）。
-export function useRoomSettingsWrites(room: Room | null, { setActionError, setRoomSettingsBlocked, showMealTime }: {
+// chain 依序寫入、用餐時間 debounce 400ms，任一欄位寫入失敗就關住搜尋閘門（roomSettingsBlocked），
+// 直到該欄位重試成功。用餐時間的草稿（自訂時間的時／分下拉）也在這裡：寫入失敗時佇列要把它還原。
+// 錯誤訊息是頁首各動作共用的橫幅，仍留在頁面，由呼叫端傳 setter 進來。
+export function useRoomSettingsWrites(room: Room | null, { setActionError }: {
   setActionError: (message: string) => void
-  setRoomSettingsBlocked: (blocked: boolean) => void
-  // 用餐時間寫入失敗時還原成已落庫的值；清成「馬上出發」寫入成功時以 null 呼叫
-  showMealTime: (iso: string | null) => void
 }) {
+  const [roomSettingsBlocked, setRoomSettingsBlocked] = useState(false)
+  const [editingCustom, setEditingCustom] = useState(false)
+  const [draftHH, setDraftHH] = useState('')
+  const [draftMM, setDraftMM] = useState('')
+  useEffect(() => {
+    const d = room?.meal_time ? new Date(room.meal_time) : null
+    setDraftHH(d ? String(d.getHours()).padStart(2, '0') : '')
+    setDraftMM(d ? String(d.getMinutes()).padStart(2, '0') : '')
+  }, [room?.meal_time])
+  // 用餐時間寫入失敗時還原成已落庫的值；清成「馬上出發」寫入成功時以 null 呼叫
+  function showMealTime(iso: string | null) {
+    const d = iso ? new Date(iso) : null
+    setEditingCustom(d !== null)
+    setDraftHH(d ? String(d.getHours()).padStart(2, '0') : '')
+    setDraftMM(d ? String(d.getMinutes()).padStart(2, '0') : '')
+  }
+
   const mealTimeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pendingMealTime = useRef<{ generation: number; iso: string | null } | null>(null)
   const roomWriteChain = useRef(Promise.resolve())
@@ -128,5 +141,8 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, setRo
     saveMealTime(r.iso)
   }
 
-  return { saveRoomSetting, saveMealTime, updateMealTime, cancelPendingMealTime, flushRoomWrites }
+  return {
+    saveRoomSetting, saveMealTime, updateMealTime, cancelPendingMealTime, flushRoomWrites, roomSettingsBlocked,
+    editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM,
+  }
 }

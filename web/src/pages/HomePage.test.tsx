@@ -232,14 +232,54 @@ describe('HomePage 建房的出發點', () => {
 describe('HomePage 錯誤就地顯示（QA ISSUE-003）', () => {
   it('建房錯誤渲染在建立房間的卡片內，不在頁尾', async () => {
     rememberDeparture(HERE)
-    mocks.createRoom.mockResolvedValue({ data: null, error: { message: '建房失敗' } })
+    mocks.createRoom.mockResolvedValue({ data: null, error: { message: '無效的座標' } })
     await renderHome()
     fireEvent.click(button('發起聚餐'))
     await settle()
-    expect(within(createCard()).getByRole('alert').textContent).toBe('建房失敗')
-    expect(joinCard().textContent).not.toContain('建房失敗')
+    expect(within(createCard()).getByRole('alert').textContent).toBe('發起聚餐失敗，請稍後再試')
+    expect(joinCard().textContent).not.toContain('發起聚餐失敗')
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     expect(onRoomPage()).toBeNull()
+  })
+
+  // 比照 joinRoom：後端原文（PostgREST 英文、DB 內部檢查）不直接給使用者看
+  it('未對照的建房錯誤顯示固定文案，不透傳原文', async () => {
+    rememberDeparture(HERE)
+    mocks.createRoom.mockResolvedValue({ data: null, error: { message: 'TypeError: Failed to fetch' } })
+    await renderHome()
+    fireEvent.click(button('發起聚餐'))
+    await settle()
+    expect(within(createCard()).getByRole('alert').textContent).toBe('發起聚餐失敗，請稍後再試')
+  })
+
+  it('create_room 的「未登入」換成畫面用詞', async () => {
+    rememberDeparture(HERE)
+    mocks.createRoom.mockResolvedValue({ data: null, error: { message: '未登入' } })
+    await renderHome()
+    fireEvent.click(button('發起聚餐'))
+    await settle()
+    expect(within(createCard()).getByRole('alert').textContent).toBe('登入狀態已失效，請重新登入後再試')
+  })
+
+  it('一次只掛最近一個動作的錯誤：邀請碼錯誤後改建房，舊橫幅消失', async () => {
+    rememberDeparture(HERE)
+    mocks.joinRoom.mockResolvedValue({ data: null, error: { message: 'not found' } })
+    mocks.createRoom.mockResolvedValue({ data: null, error: { message: '建房額度已用完，請稍後再試' } })
+    await renderHome()
+    fireEvent.change(screen.getByRole('textbox', { name: '邀請碼' }), { target: { value: 'A1B2C3D4E5F6' } })
+    fireEvent.click(button('加入'))
+    await settle()
+    expect(within(joinCard()).getByRole('alert').textContent).toBe('找不到這場聚餐，或聚餐已開始')
+
+    fireEvent.click(button('發起聚餐'))
+    await settle()
+    expect(within(joinCard()).queryByRole('alert')).toBeNull()
+    expect(within(createCard()).getByRole('alert').textContent).toBe('發起聚餐的次數已達上限，請稍後再試')
+
+    fireEvent.click(button('加入'))
+    await settle()
+    expect(within(createCard()).queryByRole('alert')).toBeNull()
+    expect(within(joinCard()).getByRole('alert')).toBeTruthy()
   })
 
   it('DB 的舊用詞建房錯誤換成畫面用詞', async () => {

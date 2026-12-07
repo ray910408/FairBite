@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import '../test/dom'
 import { GuestRegistrationPrompt, guestRegistrationDismissKey } from './GuestRegistrationPrompt'
 
@@ -49,5 +49,18 @@ describe('GuestRegistrationPrompt', () => {
     fireEvent.click(screen.getByRole('link', { name: '註冊並保留紀錄' }))
     expect(sessionStorage.getItem('guest-upgrade-return:guest-1')).toBe('/room/room-1')
     expect(screen.getByText('註冊頁')).toBeTruthy()
+  })
+
+  it('封鎖網站資料寫不進回跳房間時仍照常前往註冊頁', () => {
+    const blocked = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    try {
+      render(page('guest-1', true))
+      fireEvent.click(screen.getByRole('link', { name: '註冊並保留紀錄' }))
+      expect(screen.getByText('註冊頁')).toBeTruthy()
+    } finally {
+      blocked.mockRestore()
+    }
   })
 })

@@ -27,6 +27,20 @@ describe('searchPlaces', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  // 瀏覽器的逾時與離線錯誤原文是英文，畫面上要看到中文
+  it.each([
+    ['逾時', new DOMException('The operation was aborted due to timeout', 'TimeoutError')],
+    ['離線', new TypeError('Failed to fetch')],
+  ])('%s時丟中文錯誤', async (_case, failure) => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw failure }))
+    await expect(searchPlaces('台北車站', TPE)).rejects.toThrow('地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點')
+  })
+
+  it('回應 body 讀不出 JSON 時也丟中文錯誤', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>busy</html>')))
+    await expect(searchPlaces('台北車站', TPE)).rejects.toThrow('地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點')
+  })
+
   it('時鐘回跳時等待仍不超過一秒', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 7, 13, 12, 0, 0))

@@ -11,7 +11,7 @@ function segment(active: boolean) {
 }
 
 // lobby 的房間層設定：用餐時間、探索檔位、無障礙模式、菜系過濾，只有房主能改，寫入走 useRoomSettingsWrites。
-// 房主每項各一張卡，由 RoomPage 排順序（邀請→用餐時間→探索檔位→無障礙模式→地點→我的條件→菜系過濾）；非房主只看摘要卡。
+// 房主每項各一張卡，由 LobbyStage 排順序（邀請→用餐時間→探索檔位→無障礙模式→地點→我的條件→菜系過濾）；非房主只看摘要卡。
 type SettingProps = { room: Room; searching: boolean; settings: RoomSettingsWrites }
 
 // 非房主改不了這四項：收成一張摘要卡，自己的條件表單才不會被擠到四張停用的設定卡下面
@@ -40,16 +40,9 @@ export function RoomSettingsSummary({ room }: { room: Room }) {
   )
 }
 
-// 用餐時間草稿（editingCustom／draftHH／draftMM）是 RoomPage 的 state：寫入失敗時佇列要把它還原
-export function MealTimeSetting({ room, searching, settings,
-  editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM }: SettingProps & {
-  editingCustom: boolean
-  setEditingCustom: (editing: boolean) => void
-  draftHH: string
-  setDraftHH: (hh: string) => void
-  draftMM: string
-  setDraftMM: (mm: string) => void
-}) {
+// 用餐時間草稿（editingCustom／draftHH／draftMM）在 useRoomSettingsWrites：寫入失敗時佇列要把它還原
+export function MealTimeSetting({ room, searching, settings }: SettingProps) {
+  const { editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM } = settings
   return (
     <section className="card animate-rise">
       <h2 className="mb-1 text-sm font-semibold text-fg-muted">用餐時間</h2>

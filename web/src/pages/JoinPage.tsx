@@ -12,6 +12,8 @@ import type { LeaveTarget } from '../lib/roomMembership'
 
 type InviteRow = { room_id: string; status: string; is_member: boolean }
 
+// 匯出給單元測試直接測；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
+// eslint-disable-next-line react/only-export-components
 export function validGuestNickname(value: string) {
   const trimmed = value.trim()
   return trimmed.length > 0 && [...trimmed].length <= 80
@@ -188,7 +190,7 @@ export default function JoinPage() {
           actions={<>
             {/* 多房時各房區塊各有「回到 XXX」（LeaveRoomsBody，焦點落在第一顆），不替使用者猜要回哪一間 */}
             {leaveTarget.kind === 'rooms' && leaveTarget.rooms.length === 1 && (
-              <button autoFocus className="btn btn-quiet flex-1" type="button"
+              <button autoFocus className="btn btn-quiet flex-1" type="button" disabled={busy}
                 onClick={() => nav(`/room/${leaveTarget.rooms[0].id}`, { replace: true })}>取消並回原本的聚餐</button>
             )}
             <button className="btn btn-primary flex-1" type="button" disabled={busy}
@@ -196,7 +198,8 @@ export default function JoinPage() {
           </>}>
           {error && <p role="alert" className="banner bg-danger-soft text-danger">{error}</p>}
           <p className="text-sm text-fg-muted">加入新的聚餐前必須先退出目前的聚餐；不會自動切換，也不會同時留在兩場聚餐。</p>
-          <LeaveRoomsBody target={leaveTarget} onReturn={id => nav(`/room/${id}`, { replace: true })} />
+          <LeaveRoomsBody target={leaveTarget} onReturn={id => nav(`/room/${id}`, { replace: true })}
+            leaveAction="加入新的聚餐" disabled={busy} />
         </LeaveConfirm>
       )}
     </>

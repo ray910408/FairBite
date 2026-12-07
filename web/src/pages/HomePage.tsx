@@ -13,11 +13,14 @@ import { ThemeMenu } from '../components/ThemeMenu'
 import { RecentRatingPrompt } from '../components/RatingPrompt'
 import CustomWheel from '../components/CustomWheel'
 
-// create_room 的 raise exception 原文還是舊用詞；改 DB 文案要動 migration，前端換成畫面用詞
+// create_room 的 raise exception 原文還是舊用詞；改 DB 文案要動 migration，前端換成畫面用詞。
+// 其餘錯誤（網路、PostgREST 英文訊息、DB 內部檢查）不透傳原文，比照 joinRoom 給固定文案
 const CREATE_ROOM_MESSAGES: Record<string, string> = {
   '建房額度已用完，請稍後再試': '發起聚餐的次數已達上限，請稍後再試',
   '訪客需完成註冊後才能建立房間': '訪客需完成註冊後才能發起聚餐',
+  '未登入': '登入狀態已失效，請重新登入後再試',
 }
+const CREATE_ROOM_FAILED = '發起聚餐失敗，請稍後再試'
 
 export default function HomePage() {
   const nav = useNavigate()
@@ -101,13 +104,14 @@ export default function HomePage() {
   async function createRoom() {
     setBusy(true)
     setCreateError('')
+    setJoinError('') // 一次只掛最近一個動作的錯誤，舊的邀請碼錯誤不留著
     try {
       const creatorUid = await getUid()
       if (!creatorUid) return
       const pos = loadLastDeparture(creatorUid)
       const { data, error } = await supabase.rpc('create_room', pos ? { p_lat: pos.lat, p_lng: pos.lng } : {})
       if (error) {
-        setCreateError(CREATE_ROOM_MESSAGES[error.message] ?? error.message)
+        setCreateError(CREATE_ROOM_MESSAGES[error.message] ?? CREATE_ROOM_FAILED)
         return
       }
       await applyDefaultPrefs(data)
@@ -121,6 +125,7 @@ export default function HomePage() {
   async function joinRoom(e: React.FormEvent) {
     e.preventDefault()
     setJoinError('')
+    setCreateError('')
     setBusy(true)
     try {
       const { data, error } = await supabase.rpc('join_room', { p_code: code })

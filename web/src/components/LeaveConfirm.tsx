@@ -50,7 +50,11 @@ export function LeaveConfirm({ title, onClose, actions, actionsClassName, childr
 //
 // onReturn（JoinPage）：多房時加入頁沒有「取消」接住焦點，回房入口改成 <button> 才能 autoFocus；
 // 怎麼導航由呼叫端決定（加入頁用 replace，上一頁才不會回到加入頁再跑一次加入）
-export function LeaveRoomsBody({ target, onReturn }: { target: LeaveTarget; onReturn?: (roomId: string) => void }) {
+// leaveAction：多房引言裡「什麼動作會全部退出」，加入頁是加入新聚餐、不是回首頁；
+// disabled：退房送出中別讓人回到正在退出的房
+export function LeaveRoomsBody({ target, onReturn, leaveAction = '回首頁', disabled }: {
+  target: LeaveTarget; onReturn?: (roomId: string) => void; leaveAction?: string; disabled?: boolean
+}) {
   const rooms = target.kind === 'rooms' ? target.rooms : []
   const multi = rooms.length > 1
   return (
@@ -66,17 +70,19 @@ export function LeaveRoomsBody({ target, onReturn }: { target: LeaveTarget; onRe
       )}
       {multi && (
         <p className="text-sm text-fg-muted">
-          你目前有 {rooms.length} 場進行中的聚餐，回首頁會一次全部退出：
+          你目前有 {rooms.length} 場進行中的聚餐，{leaveAction}會一次全部退出：
         </p>
       )}
-      <LeaveRoomsList rooms={rooms} onReturn={onReturn} />
+      <LeaveRoomsList rooms={rooms} onReturn={onReturn} disabled={disabled} />
     </>
   )
 }
 
 // 各房後果清單：LeaveRoomsBody 與 HomePage 的 mount 攔截共用（引言各自寫）。
 // 多房時回房入口掛在各房區塊內，不替使用者猜要回哪一間；onReturn 同上，HomePage 也帶（它沒有「取消」）
-export function LeaveRoomsList({ rooms, onReturn }: { rooms: LeaveRoom[]; onReturn?: (roomId: string) => void }) {
+export function LeaveRoomsList({ rooms, onReturn, disabled }: {
+  rooms: LeaveRoom[]; onReturn?: (roomId: string) => void; disabled?: boolean
+}) {
   const multi = rooms.length > 1
   return (
     <>
@@ -87,7 +93,7 @@ export function LeaveRoomsList({ rooms, onReturn }: { rooms: LeaveRoom[]; onRetu
             {leaveNotice(r.status, r.memberCount, r.code, r.isHost).map(p => <li key={p}>{p}</li>)}
           </ul>
           {multi && (onReturn
-            ? <button type="button" autoFocus={i === 0} className="btn btn-quiet w-full"
+            ? <button type="button" autoFocus={i === 0} className="btn btn-quiet w-full" disabled={disabled}
                 onClick={() => onReturn(r.id)}>回到 {r.code}</button>
             : <Link to={`/room/${r.id}`} className="btn btn-quiet w-full">回到 {r.code}</Link>
           )}

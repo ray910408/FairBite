@@ -90,5 +90,12 @@ export default defineConfig({
   },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
+    // 只在 --coverage（npm run test:coverage）時量；CI 印摘要看趨勢，不設門檻
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/lib/database.types.ts'],
+      reporter: ['text-summary'],
+    },
   },
 })

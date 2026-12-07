@@ -346,6 +346,36 @@ describe('確認離房後才加入', () => {
     expect(landed()).toBe('到了 /room/second-room（REPLACE）') // 上一頁不再回到加入頁
     expect(leaveRooms).not.toHaveBeenCalled()
   })
+
+  // 加入頁的多房引言要講「加入新的聚餐」會全退，不是首頁的「回首頁」
+  it('多房引言講的是加入新聚餐的後果', async () => {
+    vi.mocked(fetchLeaveRooms).mockResolvedValueOnce([leaveRoom('first-room', 'FIRST1'), leaveRoom('second-room', 'SECND2')])
+    await renderJoin()
+    expect(dialog().textContent).toContain('你目前有 2 場進行中的聚餐，加入新的聚餐會一次全部退出：')
+    expect(dialog().textContent).not.toContain('回首頁')
+  })
+
+  // 退房送出中回到原房，會落在一間正在被退出的房
+  it.each([
+    ['單房', [leaveRoom('old-room', 'OLD111')], ['取消並回原本的聚餐']],
+    ['多房', [leaveRoom('first-room', 'FIRST1'), leaveRoom('second-room', 'SECND2')], ['回到 FIRST1', '回到 SECND2']],
+  ])('%s：退房送出中回房鈕停用，失敗後恢復', async (_case, rooms, names) => {
+    vi.mocked(fetchLeaveRooms).mockResolvedValueOnce(rooms)
+    const leaving = deferred<void>()
+    vi.mocked(leaveRooms).mockReturnValue(leaving.promise)
+    await renderJoin()
+    const returnButtons = () => names.map(name => within(dialog()).getByRole<HTMLButtonElement>('button', { name }))
+    expect(returnButtons().map(b => b.disabled)).toEqual(names.map(() => false))
+
+    fireEvent.click(departure())
+    await settle()
+    expect(returnButtons().map(b => b.disabled)).toEqual(names.map(() => true))
+
+    await act(async () => leaving.reject(new Error('timeout')))
+    await settle()
+    expect(returnButtons().map(b => b.disabled)).toEqual(names.map(() => false))
+    expect(landed()).toBeNull()
+  })
 })
 
 // 每一輪路由（:code）各自擁有自己的非同步工作：離頁或換邀請碼後，舊的那一輪晚到也不得再動作
