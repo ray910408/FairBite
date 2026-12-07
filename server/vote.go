@@ -48,30 +48,8 @@ func castVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteComman
 	if !inRoom {
 		return 0, ErrNotCandidate
 	}
-	if cmd.Op == "cast" {
-		if cmd.Kind == "veto" {
-			// 排除同店：重複 cast 既有否決不吃額度
-			var vetoes int
-			if err := tx.QueryRow(ctx, `select count(*) from votes
-				where room_id = $1 and user_id = $2 and kind = 'veto'
-				  and restaurant_id <> $3`, roomID, uid, cmd.RestaurantID).Scan(&vetoes); err != nil {
-				return 0, fmt.Errorf("計算否決額度: %w", err)
-			}
-			if vetoes >= weights.VetoQuota {
-				return 0, ErrVetoQuotaExceeded
-			}
-		}
-		if _, err := tx.Exec(ctx, `insert into votes (room_id, user_id, restaurant_id, kind)
-			values ($1, $2, $3, $4) on conflict do nothing`,
-			roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
-			return 0, fmt.Errorf("寫票: %w", err)
-		}
-	} else { // retract：刪不存在的票也是成功（冪等）
-		if _, err := tx.Exec(ctx, `delete from votes
-			where room_id = $1 and user_id = $2 and restaurant_id = $3 and kind = $4`,
-			roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
-			return 0, fmt.Errorf("收回: %w", err)
-		}
+	if err := applyVote(ctx, tx, roomID, uid, cmd); err != nil {
+		return 0, err
 	}
 	var vetoes int
 	if err := tx.QueryRow(ctx, `select count(*) from votes
@@ -79,4 +57,34 @@ func castVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteComman
 		return 0, fmt.Errorf("計算剩餘否決: %w", err)
 	}
 	return weights.VetoQuota - vetoes, nil
+}
+
+// applyVote：冪等寫入或收回一張票；cast veto 先檢查否決限額。
+func applyVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteCommand) error {
+	if cmd.Op != "cast" { // retract：刪不存在的票也是成功（冪等）
+		if _, err := tx.Exec(ctx, `delete from votes
+			where room_id = $1 and user_id = $2 and restaurant_id = $3 and kind = $4`,
+			roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
+			return fmt.Errorf("收回: %w", err)
+		}
+		return nil
+	}
+	if cmd.Kind == "veto" {
+		// 排除同店：重複 cast 既有否決不吃額度
+		var vetoes int
+		if err := tx.QueryRow(ctx, `select count(*) from votes
+			where room_id = $1 and user_id = $2 and kind = 'veto'
+			  and restaurant_id <> $3`, roomID, uid, cmd.RestaurantID).Scan(&vetoes); err != nil {
+			return fmt.Errorf("計算否決額度: %w", err)
+		}
+		if vetoes >= weights.VetoQuota {
+			return ErrVetoQuotaExceeded
+		}
+	}
+	if _, err := tx.Exec(ctx, `insert into votes (room_id, user_id, restaurant_id, kind)
+		values ($1, $2, $3, $4) on conflict do nothing`,
+		roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
+		return fmt.Errorf("寫票: %w", err)
+	}
+	return nil
 }

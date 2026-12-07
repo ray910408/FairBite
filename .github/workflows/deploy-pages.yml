@@ -145,7 +145,8 @@ jobs:
         working-directory: server
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
-        run: "$RUNNER_TEMP/server-db.test"
+        run: |
+          "$RUNNER_TEMP/server-db.test"
 
   # 帶 production DB 密碼的 job 只跑 Supabase CLI，不執行 repo 內的任何依賴碼（secret 隔離）。
   migrate:

@@ -467,7 +467,7 @@ func TestLocationMajoritySerializesWithDraw(t *testing.T) {
 	go func() { <-start; w := httptest.NewRecorder(); h.ServeHTTP(w, request); results <- w.Code }()
 	close(start)
 	one, two := <-results, <-results
-	if !((one == 200 && two == 409) || (one == 409 && two == 200)) {
+	if min(one, two) != 200 || max(one, two) != 409 {
 		t.Fatalf("competing actions: %d %d", one, two)
 	}
 	var status string

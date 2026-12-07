@@ -269,7 +269,8 @@ jobs:
         env:
           SUPABASE_DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
           SUPABASE_JWKS_URL: http://127.0.0.1:54321/auth/v1/.well-known/jwks.json
-        run: "$RUNNER_TEMP/fairbite-api" > "$RUNNER_TEMP/api.log" 2>&1 </dev/null &
+        run: |
+          "$RUNNER_TEMP/fairbite-api" > "$RUNNER_TEMP/api.log" 2>&1 </dev/null &
       - name: Start Vite
         working-directory: web
         env:

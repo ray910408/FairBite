@@ -2589,15 +2589,16 @@ func TestEditConditionsRacesStartVoting(t *testing.T) {
 		where user_id = $1 and restaurant_id = $2`, f.hostID, f.restaurantID).Scan(&recommended); err != nil {
 		t.Fatal(err)
 	}
-	if status == "lobby" {
+	switch status {
+	case "lobby":
 		if candidates != 0 || ready != 0 {
 			t.Fatalf("edit won but mixed state committed: candidates=%d ready=%d", candidates, ready)
 		}
-	} else if status == "voting" {
+	case "voting":
 		if candidates != 1 || ready != 2 {
 			t.Fatalf("start-voting won but mixed state committed: candidates=%d ready=%d", candidates, ready)
 		}
-	} else {
+	default:
 		t.Fatalf("race ended in unexpected status %q", status)
 	}
 	if recommended != 7 {

@@ -10,6 +10,18 @@ function readWorkflow(name: string): string {
 }
 
 describe('GitHub Actions security and efficiency guardrails', () => {
+  it('avoids YAML syntax pitfalls such as tab indentation and single-line quoted run scalars', () => {
+    for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/.test(name))) {
+      const lines = readWorkflow(file).split(/\r?\n/)
+      lines.forEach((line, index) => {
+        expect(line, `${file}:${index + 1} uses tab indentation`).not.toMatch(/^\t/)
+        expect(line, `${file}:${index + 1} single-line run starts with quote; use run: |`).not.toMatch(
+          /^\s*(?:-\s*)?run:\s*['"]/,
+        )
+      })
+    }
+  })
+
   it('pins every external workflow action to an immutable commit', () => {
     for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/.test(name))) {
       const source = readWorkflow(file)
