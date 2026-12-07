@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import RelocationPanel, { showLocationConfirm } from './RelocationPanel'
+import { showLocationConfirm } from '../lib/locationConfirm'
+import RelocationPanel from './RelocationPanel'
 
 const props = {
   isHost: false,

@@ -59,8 +59,8 @@ func verifySignupSignature(key, body []byte, headers http.Header, now time.Time)
 		return false
 	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(id + "." + timestamp + "."))
-	mac.Write(body)
+	_, _ = mac.Write([]byte(id + "." + timestamp + "."))
+	_, _ = mac.Write(body)
 	expected := mac.Sum(nil)
 	for _, candidate := range strings.Fields(headers.Get("webhook-signature")) {
 		// Supabase joins rotated signatures with ", "; Standard Webhooks also allows spaces.
@@ -76,6 +76,24 @@ func verifySignupSignature(key, body []byte, headers http.Header, now time.Time)
 	return false
 }
 
+func readHookPayload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	// Bound slow uploads as well as body size; this route precedes user JWT authentication.
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(time.Second))
+	defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err == nil {
+		return body, true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		jsonError(w, http.StatusRequestEntityTooLarge, "hook_payload_too_large")
+	} else {
+		jsonError(w, http.StatusBadRequest, "invalid_hook_payload")
+	}
+	return nil, false
+}
+
 func newSignupHook(secret string, lookupMX func(context.Context, string) ([]*net.MX, error)) http.Handler {
 	encoded, hasPrefix := strings.CutPrefix(secret, "v1,whsec_")
 	key, keyErr := base64.StdEncoding.DecodeString(encoded)
@@ -86,18 +104,8 @@ func newSignupHook(secret string, lookupMX func(context.Context, string) ([]*net
 			jsonError(w, http.StatusServiceUnavailable, "signup_hook_not_configured")
 			return
 		}
-		// Bound slow uploads as well as body size; this route precedes user JWT authentication.
-		controller := http.NewResponseController(w)
-		_ = controller.SetReadDeadline(time.Now().Add(time.Second))
-		defer controller.SetReadDeadline(time.Time{})
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
-		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				jsonError(w, http.StatusRequestEntityTooLarge, "hook_payload_too_large")
-			} else {
-				jsonError(w, http.StatusBadRequest, "invalid_hook_payload")
-			}
+		body, ok := readHookPayload(w, r)
+		if !ok {
 			return
 		}
 		if !verifySignupSignature(key, body, r.Header, time.Now()) {
@@ -114,13 +122,16 @@ func newSignupHook(secret string, lookupMX func(context.Context, string) ([]*net
 			jsonError(w, http.StatusBadRequest, "invalid_hook_payload")
 			return
 		}
-		code := ""
 		// Anonymous creation has no email to validate. The signed hook payload is
 		// the authority here; an absent email alone must never bypass the policy.
-		if !(event.User.IsAnonymous && strings.TrimSpace(event.User.Email) == "") && !limiter.Allow() {
-			code = "signup_email_rate_limited"
-		} else if !(event.User.IsAnonymous && strings.TrimSpace(event.User.Email) == "") {
-			code = checkSignupEmail(r.Context(), event.User.Email, lookupMX)
+		isAnonymousNoEmail := event.User.IsAnonymous && strings.TrimSpace(event.User.Email) == ""
+		code := ""
+		if !isAnonymousNoEmail {
+			if !limiter.Allow() {
+				code = "signup_email_rate_limited"
+			} else {
+				code = checkSignupEmail(r.Context(), event.User.Email, lookupMX)
+			}
 		}
 		if code != "" {
 			// Successful hook transport with a business rejection: Auth parses this error

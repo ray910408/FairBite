@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import type { DeparturePoint } from '../lib/departure'
+import { showLocationConfirm, type LocationConfirmStatus } from '../lib/locationConfirm'
 import { strictMajority } from '../lib/shortlist'
 import LocationPicker from './LocationPicker'
 
 type Props = {
   isHost: boolean
-  status: 'lobby' | 'voting' | 'relocating'
+  status: LocationConfirmStatus
   wantChange: boolean
   yesCount: number
   memberCount: number
@@ -18,15 +19,9 @@ type Props = {
   hasLocation: boolean
 }
 
-// 確認鈕只在有東西可確認時出現：換地點一定要選新點；lobby 要選了和現任不同的點。
-// 現任＝本機記得的出發點，確認成功後 saveRoomDeparture 寫入 → 按鈕自動收起，
-// 不留一顆再按就把全員準備歸零的按鈕（relocation.go 會遞增 search_version）
-// 匯出給單元測試直接測；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
-// eslint-disable-next-line react/only-export-components
-export function showLocationConfirm(status: Props['status'], point: DeparturePoint | null,
-  current: DeparturePoint | null) {
-  if (status === 'relocating') return true
-  return point !== null && (point.lat !== current?.lat || point.lng !== current?.lng)
+function pickerHeading(status: LocationConfirmStatus, hasLocation: boolean): string {
+  if (status === 'relocating') return '選擇新地點'
+  return hasLocation ? '調整用餐地點' : '選擇用餐地點'
 }
 
 export default function RelocationPanel({
@@ -61,16 +56,15 @@ export default function RelocationPanel({
     ) : null
   }
 
+  const pickerValue = point ?? (status === 'lobby' && hasLocation ? initial : null)
+  const fallbackLabel = status === 'lobby' && hasLocation ? '已設定' : undefined
+
   return (
     <section className="card space-y-3" aria-labelledby="relocation-picker-title">
       <h2 id="relocation-picker-title" className="text-base font-semibold">
-        {status === 'relocating' ? '選擇新地點' : hasLocation ? '調整用餐地點' : '選擇用餐地點'}
+        {pickerHeading(status, hasLocation)}
       </h2>
-      {/* lobby 已有出發點時（發起時帶了，或之前選過）不能講「尚未選擇」，換裝置讀不到地名就講「已設定」；
-          發起時沒帶的 lobby 才是真的還沒選。relocating 則必須選新點，舊點不算數 */}
-      <LocationPicker value={point ?? (status === 'lobby' && hasLocation ? initial : null)} onChange={setPoint}
-        fallbackLabel={status === 'lobby' && hasLocation ? '已設定' : undefined} />
-      {/* lobby 沒改點就沒有東西可確認：不擺一顆灰掉的主按鈕在房主第一眼的位置 */}
+      <LocationPicker value={pickerValue} onChange={setPoint} fallbackLabel={fallbackLabel} />
       {showLocationConfirm(status, point, current) && (
         <button type="button" className="btn btn-primary min-h-11 w-full"
           disabled={busy || !point} onClick={() => point && onChoose(point)}>

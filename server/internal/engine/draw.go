@@ -19,7 +19,10 @@ func Draw(kept []Candidate) (string, string) {
 
 // ReplayWinner：kept 非空、seedHex 是 Draw 產生的 16 位 hex（呼叫端保證：抽選與重轉都先擋掉零候選）。
 func ReplayWinner(kept []Candidate, seedHex string) string {
-	b, _ := hex.DecodeString(seedHex)
+	b, err := hex.DecodeString(seedHex)
+	if err != nil || len(b) < 8 {
+		panic("invalid draw seed: " + seedHex)
+	}
 	sorted := append([]Candidate{}, kept...)
 	sort.Slice(sorted, func(i, j int) bool { return rkey(sorted[i].Restaurant) < rkey(sorted[j].Restaurant) })
 	rng := mrand.New(mrand.NewPCG(binary.LittleEndian.Uint64(b), 0))

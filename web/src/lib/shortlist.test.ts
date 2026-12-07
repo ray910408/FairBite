@@ -51,7 +51,7 @@ test('hasMyPick 只認自己的圈選', () => {
 
 test('applyPickMirror cast 冪等、retract 只移除自己同店', () => {
   const picks = [pick('me', 'r1'), pick('other', 'r1')]
-  expect(applyPickMirror(picks, 'me', 'room', 'r1', 'cast')).toEqual([pick('other', 'r1'), pick('me', 'r1')])
-  expect(applyPickMirror(picks, 'me', 'room', 'r2', 'cast')).toEqual([...picks, pick('me', 'r2')])
-  expect(applyPickMirror(picks, 'me', 'room', 'r1', 'retract')).toEqual([pick('other', 'r1')])
+  expect(applyPickMirror(picks, pick('me', 'r1'), 'cast')).toEqual([pick('other', 'r1'), pick('me', 'r1')])
+  expect(applyPickMirror(picks, pick('me', 'r2'), 'cast')).toEqual([...picks, pick('me', 'r2')])
+  expect(applyPickMirror(picks, pick('me', 'r1'), 'retract')).toEqual([pick('other', 'r1')])
 })

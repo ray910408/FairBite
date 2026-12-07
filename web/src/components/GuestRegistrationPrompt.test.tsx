@@ -3,7 +3,8 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import '../test/dom'
-import { GuestRegistrationPrompt, guestRegistrationDismissKey } from './GuestRegistrationPrompt'
+import { guestRegistrationDismissKey } from '../lib/guestUpgrade'
+import { GuestRegistrationPrompt } from './GuestRegistrationPrompt'
 
 // 行為測試：真的 React state、jsdom 的 localStorage／sessionStorage、真的 MemoryRouter（元件渲染 Link）。
 

@@ -1,33 +1,6 @@
 import { QRCodeSVG } from 'qrcode.react'
 import { useState } from 'react'
-import { buildInviteUrl } from '../lib/invite'
-
-type CopyState = 'idle' | 'copied' | 'error'
-
-// 匯出給單元測試直接測的純函式；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
-// eslint-disable-next-line react/only-export-components
-export async function copyInviteLink(url: string, clipboard: Pick<Clipboard, 'writeText'> = navigator.clipboard): Promise<CopyState> {
-  try {
-    await clipboard.writeText(url)
-    return 'copied'
-  } catch {
-    return 'error'
-  }
-}
-
-// 手機的系統分享面板一鍵丟 LINE；使用者取消不算失敗，其他失敗退回複製（同上，匯出給單元測試）
-// eslint-disable-next-line react/only-export-components
-export async function shareInviteLink(url: string, code: string,
-  share: Navigator['share'] = data => navigator.share(data),
-  clipboard?: Pick<Clipboard, 'writeText'>): Promise<CopyState> {
-  try {
-    await share({ title: '今天吃什麼', text: `一起決定吃哪家！邀請碼 ${code}`, url })
-    return 'idle'
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') return 'idle'
-    return copyInviteLink(url, clipboard)
-  }
-}
+import { buildInviteUrl, copyInviteLink, shareInviteLink, type CopyState } from '../lib/invite'
 
 export function InviteCopyFeedback({ state, url }: { state: CopyState; url: string }) {
   if (state === 'copied') return <p role="status" className="text-xs text-brand-strong">邀請連結已複製</p>

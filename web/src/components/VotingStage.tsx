@@ -40,7 +40,7 @@ export function VotingStage({ candidates, keptCount, members, votesByMember, has
           <p role="status" className="text-center text-sm text-fg-muted">
             {members.filter(m => (votesByMember[m.user_id] ?? 0) > 0).length}/{members.length} 人已投票
           </p>
-          <button className="btn btn-primary w-full"
+          <button type="button" className="btn btn-primary w-full"
             disabled={keptCount === 0 || pendingAction !== null}
             aria-busy={pendingAction === 'draw'} onClick={actions.onDraw}>
             {pendingAction === 'draw' ? <><Spinner className="h-5 w-5" />抽選中…</> : '啟動轉盤'}

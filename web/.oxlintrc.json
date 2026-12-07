@@ -1,9 +1,36 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react", "typescript", "oxc"],
+  "ignorePatterns": ["dist/**", "coverage/**", "playwright-report/**", "test-results/**", "src/lib/database.types.ts"],
   "rules": {
+    "complexity": ["error", 15],
+    "eqeqeq": ["error", "always", { "null": "ignore" }],
+    "max-depth": ["error", 4],
+    "max-lines-per-function": ["error", { "max": 90, "skipBlankLines": true, "skipComments": true }],
+    "max-params": ["error", 4],
+    "no-console": "error",
+    "no-nested-ternary": "error",
+    "no-shadow": "error",
+    "react/button-has-type": "error",
+    "react/exhaustive-deps": "error",
+    "react/no-array-index-key": "error",
+    "react/only-export-components": ["error", { "allowConstantExport": true }],
     "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }],
-    "eqeqeq": ["error", "always", { "null": "ignore" }]
-  }
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.test.{ts,tsx}", "src/test/**", "e2e/**", "scripts/**", "vite.config.ts"],
+      "rules": {
+        "complexity": "off",
+        "max-lines-per-function": "off",
+        "max-params": "off",
+        "no-console": "off",
+        "no-nested-ternary": "off",
+        "react/only-export-components": "off",
+        "typescript/no-non-null-assertion": "off"
+      }
+    }
+  ]
 }

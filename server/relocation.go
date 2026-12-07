@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
@@ -32,13 +31,19 @@ func locationError(w http.ResponseWriter, err error) {
 	writeError(w, err, "聚餐狀態已更新，請重新整理")
 }
 
+func validCoordinates(lat, lng float64) bool {
+	if math.IsNaN(lat) || math.IsNaN(lng) || math.IsInf(lat, 0) || math.IsInf(lng, 0) {
+		return false
+	}
+	return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+}
+
 func handleLocationVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 	var req struct {
 		Want    *bool  `json:"want"`
 		Version *int64 `json:"version"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Want == nil || req.Version == nil || *req.Version < 0 {
+	if decodeJSONBody(w, r, maxSmallJSONBodyBytes, &req) != nil || req.Want == nil || req.Version == nil || *req.Version < 0 {
 		jsonError(w, http.StatusBadRequest, "改地點意願格式不正確")
 		return
 	}
@@ -46,128 +51,99 @@ func handleLocationVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		locationError(w, err)
-		return
-	}
-	defer tx.Rollback(ctx)
+	ctx, uid := r.Context(), UserID(r)
 	var status string
-	var version int64
-	if err := tx.QueryRow(ctx, `select status, search_version from rooms where id=$1 for update`, roomID).Scan(&status, &version); err != nil {
-		locationError(w, roomRowErr(err))
-		return
-	}
-	var member bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from room_members where room_id=$1 and user_id=$2)`, roomID, UserID(r)).Scan(&member); err != nil {
-		locationError(w, err)
-		return
-	}
-	if !member {
-		jsonError(w, http.StatusForbidden, "只有聚餐成員可以表決")
-		return
-	}
-	if status != "voting" || version != *req.Version {
-		jsonError(w, http.StatusConflict, "聚餐狀態已更新")
-		return
-	}
-	if *req.Want {
-		_, err = tx.Exec(ctx, `insert into location_change_votes(room_id,user_id) values($1,$2) on conflict do nothing`, roomID, UserID(r))
-	} else {
-		_, err = tx.Exec(ctx, `delete from location_change_votes where room_id=$1 and user_id=$2`, roomID, UserID(r))
-	}
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		if status, err = lockRoomForMember(ctx, tx, roomID, uid, *req.Version); err != nil {
+			return err
+		}
+		if status != statusVoting {
+			return ErrConflict
+		}
+		if *req.Want {
+			_, err = tx.Exec(ctx, `insert into location_change_votes(room_id,user_id) values($1,$2) on conflict do nothing`, roomID, uid)
+		} else {
+			_, err = tx.Exec(ctx, `delete from location_change_votes where room_id=$1 and user_id=$2`, roomID, uid)
+		}
+		if err != nil {
+			return err
+		}
+		passed, err := passLocationMajority(ctx, tx, roomID)
+		if passed {
+			status = statusRelocating
+		}
+		return err
+	})
 	if err != nil {
 		locationError(w, err)
 		return
-	}
-	passed, err := passLocationMajority(ctx, tx, roomID)
-	if err != nil {
-		locationError(w, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		locationError(w, err)
-		return
-	}
-	if passed {
-		status = "relocating"
 	}
 	jsonOK(w, map[string]any{"status": status})
 }
 
-func handleChooseLocation(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
+type chooseLocationRequest struct {
+	lat     float64
+	lng     float64
+	version int64
+}
+
+func decodeChooseLocationRequest(w http.ResponseWriter, r *http.Request) (chooseLocationRequest, bool) {
 	var req struct {
 		Lat     *float64 `json:"lat"`
 		Lng     *float64 `json:"lng"`
 		Version *int64   `json:"version"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Lat == nil || req.Lng == nil || req.Version == nil ||
-		*req.Version < 0 || math.IsNaN(*req.Lat) || math.IsNaN(*req.Lng) || math.IsInf(*req.Lat, 0) || math.IsInf(*req.Lng, 0) ||
-		*req.Lat < -90 || *req.Lat > 90 || *req.Lng < -180 || *req.Lng > 180 {
+	if decodeJSONBody(w, r, maxSmallJSONBodyBytes, &req) != nil ||
+		req.Lat == nil || req.Lng == nil || req.Version == nil ||
+		*req.Version < 0 || !validCoordinates(*req.Lat, *req.Lng) {
 		jsonError(w, http.StatusBadRequest, "出發點格式不正確")
+		return chooseLocationRequest{}, false
+	}
+	return chooseLocationRequest{lat: *req.Lat, lng: *req.Lng, version: *req.Version}, true
+}
+
+func handleChooseLocation(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
+	req, ok := decodeChooseLocationRequest(w, r)
+	if !ok {
 		return
 	}
 	roomID, ok := roomIDFromPath(w, r)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
-	tx, err := pool.Begin(ctx)
+	ctx, uid := r.Context(), UserID(r)
+	var nextVersion int64
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var host, status string
+		var version int64
+		var hasLocation bool
+		if err := tx.QueryRow(ctx, `select host_id,status,search_version,has_location from rooms where id=$1 for update`, roomID).
+			Scan(&host, &status, &version, &hasLocation); err != nil {
+			return roomRowErr(err)
+		}
+		if host != uid {
+			return ErrNotHost
+		}
+		if (status != statusLobby && status != statusRelocating) || version != req.version {
+			return ErrConflict
+		}
+		if _, err := tx.Exec(ctx, `update rooms set center_lat=$2,center_lng=$3,status='lobby',search_version=search_version+1 where id=$1`,
+			roomID, req.lat, req.lng); err != nil {
+			return err
+		}
+		nextVersion = version + 1
+		// 發起時沒帶出發點（20261105000100）：第一次選點只是補上地點，不清成員準備。
+		if status != statusLobby || hasLocation {
+			return clearRoomBatch(ctx, tx, roomID)
+		}
+		return nil
+	})
 	if err != nil {
 		locationError(w, err)
 		return
 	}
-	defer tx.Rollback(ctx)
-	var host, status string
-	var version int64
-	var hasLocation bool
-	if err := tx.QueryRow(ctx, `select host_id,status,search_version,has_location from rooms where id=$1 for update`, roomID).Scan(&host, &status, &version, &hasLocation); err != nil {
-		locationError(w, roomRowErr(err))
-		return
-	}
-	if host != UserID(r) {
-		locationError(w, ErrNotHost)
-		return
-	}
-	if (status != "lobby" && status != "relocating") || version != *req.Version {
-		locationError(w, ErrConflict)
-		return
-	}
-	if _, err := tx.Exec(ctx, `update rooms set center_lat=$2,center_lng=$3,status='lobby',search_version=search_version+1 where id=$1`, roomID, *req.Lat, *req.Lng); err != nil {
-		locationError(w, err)
-		return
-	}
-	// 發起時沒帶出發點（20261105000100）：第一次選點只是補上地點，同 lobby 改用餐時間，不清成員準備
-	// （距離偏好本來就是相對集合點）；沒搜尋過也沒有候選或票可清。之後再改地點才照舊重置。
-	// search_version 照樣遞增（rooms_search_version trigger）：已落庫的準備不受影響，在途的舊版 set_ready 仍會被拒。
-	if status != "lobby" || hasLocation {
-		if err := clearLocationBatch(ctx, tx, roomID); err != nil {
-			locationError(w, err)
-			return
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		locationError(w, err)
-		return
-	}
-	jsonOK(w, map[string]any{"status": "lobby", "version": version + 1})
-}
-
-// Use only after the room has entered lobby, while holding its lock.
-// 改地點意願與初選表決／圈選已由前一條 UPDATE（search_version+1）觸發的 advance_room_search_version 清掉。
-func clearLocationBatch(ctx context.Context, tx pgx.Tx, roomID string) error {
-	for _, query := range []string{
-		`delete from room_candidates where room_id=$1`,
-		`delete from votes where room_id=$1`,
-		`update room_members set ready=false where room_id=$1`,
-	} {
-		if _, err := tx.Exec(ctx, query, roomID); err != nil {
-			return err
-		}
-	}
-	return nil
+	jsonOK(w, map[string]any{"status": statusLobby, "version": nextVersion})
 }
 
 var ErrSearchChanged = errors.New("search location or round changed during search")

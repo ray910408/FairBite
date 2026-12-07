@@ -57,96 +57,107 @@ func weatherKey(lat, lng float64, at time.Time) string {
 	return fmt.Sprintf("%.2f,%.2f@%s", lat, lng, at.In(appLocation).Format("2006-01-02T15"))
 }
 
-func (p *openMeteoProvider) Current(ctx context.Context, lat, lng float64, at time.Time) (engine.Weather, error) {
-	key := weatherKey(lat, lng, at)
+func (p *openMeteoProvider) lookupCache(key string) (engine.Weather, bool, error) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if e, ok := p.cache[key]; ok && clockNow().Sub(e.at) < weights.WeatherCacheTTL {
-		p.mu.Unlock()
-		return e.w, nil
+		return e.w, true, nil
 	}
 	// negative cache（D24/OV#21）：剛失敗過就不重複硬等 HTTP timeout；
 	// 舊的成功值不被失敗覆蓋（CurrentCached 仍可 serve-stale）
 	if t, ok := p.failAt[key]; ok && clockNow().Sub(t) < weights.WeatherFailRetryTTL {
-		p.mu.Unlock()
-		return engine.Weather{}, fmt.Errorf("open-meteo recently failed, backing off")
+		return engine.Weather{}, false, fmt.Errorf("open-meteo recently failed, backing off")
 	}
-	p.mu.Unlock()
-	hour := at.In(appLocation).Format("2006-01-02T15")
-	sameHour := hour == clockNow().In(appLocation).Format("2006-01-02T15")
-	reqURL := fmt.Sprintf("%s/v1/forecast?latitude=%.4f&longitude=%.4f&current=precipitation",
-		p.baseURL, lat, lng)
-	if !sameHour {
-		reqURL = fmt.Sprintf("%s/v1/forecast?latitude=%.4f&longitude=%.4f&hourly=precipitation&forecast_days=2&timezone=%s",
-			p.baseURL, lat, lng, url.QueryEscape(appLocation.String()))
+	return engine.Weather{}, false, nil
+}
+
+func (p *openMeteoProvider) forecastURL(lat, lng float64, sameHour bool) string {
+	if sameHour {
+		return fmt.Sprintf("%s/v1/forecast?latitude=%.4f&longitude=%.4f&current=precipitation",
+			p.baseURL, lat, lng)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return engine.Weather{}, err
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return engine.Weather{}, err
-		}
-		return engine.Weather{}, p.markFail(key, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return engine.Weather{}, p.markFail(key, fmt.Errorf("open-meteo status %d", resp.StatusCode))
-	}
-	var w engine.Weather
+	return fmt.Sprintf("%s/v1/forecast?latitude=%.4f&longitude=%.4f&hourly=precipitation&forecast_days=2&timezone=%s",
+		p.baseURL, lat, lng, url.QueryEscape(appLocation.String()))
+}
+
+func decodeWeatherBody(r *http.Response, sameHour bool, hour string) (engine.Weather, error) {
 	if sameHour {
 		var body struct {
 			Current struct {
 				Precipitation float64 `json:"precipitation"`
 			} `json:"current"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			if ctx.Err() != nil {
-				return engine.Weather{}, err
-			}
-			return engine.Weather{}, p.markFail(key, err)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return engine.Weather{}, err
 		}
-		w = engine.Weather{RainMM: body.Current.Precipitation}
-	} else {
-		var body struct {
-			Hourly struct {
-				Time          []string  `json:"time"`
-				Precipitation []float64 `json:"precipitation"`
-			} `json:"hourly"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-			if ctx.Err() != nil {
-				return engine.Weather{}, err
-			}
-			return engine.Weather{}, p.markFail(key, err)
-		}
-		rain, found := 0.0, false
-		for i, ts := range body.Hourly.Time {
-			if ts == hour+":00" && i < len(body.Hourly.Precipitation) {
-				rain, found = body.Hourly.Precipitation[i], true
-				break
-			}
-		}
-		if !found {
-			return engine.Weather{}, p.markFail(key, fmt.Errorf("open-meteo hourly 無 %s 資料", hour))
-		}
-		w = engine.Weather{RainMM: rain}
+		return engine.Weather{RainMM: body.Current.Precipitation}, nil
 	}
+	var body struct {
+		Hourly struct {
+			Time          []string  `json:"time"`
+			Precipitation []float64 `json:"precipitation"`
+		} `json:"hourly"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return engine.Weather{}, err
+	}
+	for i, ts := range body.Hourly.Time {
+		if ts == hour+":00" && i < len(body.Hourly.Precipitation) {
+			return engine.Weather{RainMM: body.Hourly.Precipitation[i]}, nil
+		}
+	}
+	return engine.Weather{}, fmt.Errorf("open-meteo hourly 無 %s 資料", hour)
+}
+
+func (p *openMeteoProvider) storeWeather(key string, w engine.Weather) error {
 	now := clockNow()
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.evictStaleLocked()
-	if _, exists := p.cache[key]; exists || len(p.cache) < weatherCacheMaxEntries {
-		p.cache[key] = weatherEntry{w: w, at: now}
-	} else {
+	if _, exists := p.cache[key]; !exists && len(p.cache) >= weatherCacheMaxEntries {
 		// Keep search/draw consistent with cached-only votes: data we cannot retain
 		// must be neutral everywhere, not a one-request weather multiplier.
-		p.mu.Unlock()
-		return engine.Weather{}, fmt.Errorf("open-meteo cache capacity reached")
+		return fmt.Errorf("open-meteo cache capacity reached")
 	}
+	p.cache[key] = weatherEntry{w: w, at: now}
 	delete(p.failAt, key)
-	p.mu.Unlock()
+	return nil
+}
+
+func (p *openMeteoProvider) Current(ctx context.Context, lat, lng float64, at time.Time) (engine.Weather, error) {
+	key := weatherKey(lat, lng, at)
+	if cached, hit, err := p.lookupCache(key); hit || err != nil {
+		return cached, err
+	}
+	hour := at.In(appLocation).Format("2006-01-02T15")
+	sameHour := hour == clockNow().In(appLocation).Format("2006-01-02T15")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.forecastURL(lat, lng, sameHour), nil)
+	if err != nil {
+		return engine.Weather{}, err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return engine.Weather{}, p.recordRemoteErr(ctx, key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return engine.Weather{}, p.markFail(key, fmt.Errorf("open-meteo status %d", resp.StatusCode))
+	}
+	w, err := decodeWeatherBody(resp, sameHour, hour)
+	if err != nil {
+		return engine.Weather{}, p.recordRemoteErr(ctx, key, err)
+	}
+	if err := p.storeWeather(key, w); err != nil {
+		return engine.Weather{}, err
+	}
 	return w, nil
+}
+
+func (p *openMeteoProvider) recordRemoteErr(ctx context.Context, key string, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return p.markFail(key, err)
 }
 
 // evictStaleLocked 清理小時桶累積的舊狀態；呼叫者必須持有 p.mu。

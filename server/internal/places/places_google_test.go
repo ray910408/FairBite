@@ -911,8 +911,8 @@ func TestGoogleSearchNearbyTaiwaneseStopsOnCancellation(t *testing.T) {
 		response.Body = &cancelOnCloseReadCloser{ReadCloser: response.Body, cancel: cancel}
 		return response, nil
 	})}
-	var textCalls, partialFailures atomic.Int32
-	out := provider.taiwaneseTextSearch(ctx, 25.0478, 121.5170, 1000, &textCalls, &partialFailures)
+	var stats searchStats
+	out := provider.taiwaneseTextSearch(ctx, 25.0478, 121.5170, 1000, &stats)
 	// 兩個查詢詞並行發車：第 1 頁可能都已在途（各至多一支），但任何一頁解完觸發取消後都不得再翻頁。
 	if len(out.rs) == 0 {
 		t.Fatalf("page one must decode before cancellation: %+v", out.rs)
@@ -927,13 +927,13 @@ func TestGoogleSearchNearbyTaiwaneseStopsOnCancellation(t *testing.T) {
 	}
 	// 守住「取消後不再發請求」的是 textCalls（數的是嘗試次數）：ctx 已取消的 client.Do 根本不上線，
 	// 下面的 server 端 requests 看不到那種回歸
-	if got := textCalls.Load(); got > 2 {
+	if got := stats.textCalls.Load(); got > 2 {
 		t.Fatalf("each query may send at most its page one before cancellation, got %d Text calls", got)
 	}
 	if got := requests.Load(); got > 2 {
 		t.Fatalf("each query may send at most its page one before cancellation, got %d requests", got)
 	}
-	if got := partialFailures.Load(); got != 0 {
+	if got := stats.partialTextFailures.Load(); got != 0 {
 		t.Fatalf("cancellation must not become a partial failure, got %d", got)
 	}
 	if out.failedTerm != "" {
@@ -1004,8 +1004,8 @@ func TestTaiwaneseTextSearchRunsQueriesConcurrentlyInQueryOrder(t *testing.T) {
 	defer srv.Close()
 
 	provider := NewGooglePlacesProvider("test-key", srv.URL).(*googleProvider)
-	var textCalls, partialFailures atomic.Int32
-	out := provider.taiwaneseTextSearch(context.Background(), 25.0478, 121.5170, 1000, &textCalls, &partialFailures)
+	var stats searchStats
+	out := provider.taiwaneseTextSearch(context.Background(), 25.0478, 121.5170, 1000, &stats)
 	var ids []string
 	for _, r := range out.rs {
 		ids = append(ids, r.PlaceID)
@@ -1013,8 +1013,8 @@ func TestTaiwaneseTextSearchRunsQueriesConcurrentlyInQueryOrder(t *testing.T) {
 	if want := []string{"tw-first-query", "tw-second-query-page-one", "tw-second-query-page-two"}; !slices.Equal(ids, want) {
 		t.Fatalf("results must concatenate in query order, got %v want %v", ids, want)
 	}
-	if textCalls.Load() != 3 || partialFailures.Load() != 0 || out.failedTerm != "" {
-		t.Fatalf("textCalls=%d partialFailures=%d failedTerm=%q, want 3/0/\"\"", textCalls.Load(), partialFailures.Load(), out.failedTerm)
+	if stats.textCalls.Load() != 3 || stats.partialTextFailures.Load() != 0 || out.failedTerm != "" {
+		t.Fatalf("textCalls=%d partialFailures=%d failedTerm=%q, want 3/0/\"\"", stats.textCalls.Load(), stats.partialTextFailures.Load(), out.failedTerm)
 	}
 }
 

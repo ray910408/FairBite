@@ -7,16 +7,16 @@ const vote = (uid: string, rid: string, kind: VoteRow['kind']): VoteRow =>
 
 test('applyVoteMirror cast → 只取代自己同店同 kind，保留另一 kind', () =>
   expect(applyVoteMirror([vote('me', 'r1', 'up'), vote('other', 'r1', 'up')],
-    'me', 'room', 'r1', 'veto', 'cast'))
+    vote('me', 'r1', 'veto'), 'cast'))
     .toEqual([vote('me', 'r1', 'up'), vote('other', 'r1', 'up'), vote('me', 'r1', 'veto')]))
 
 test('applyVoteMirror retract → 移除該票', () =>
   expect(applyVoteMirror([vote('me', 'r1', 'up'), vote('me', 'r2', 'veto')],
-    'me', 'room', 'r1', 'up', 'retract'))
+    vote('me', 'r1', 'up'), 'retract'))
     .toEqual([vote('me', 'r2', 'veto')]))
 
 test('applyVoteMirror retract 不存在的票 → no-op', () =>
-  expect(applyVoteMirror([vote('me', 'r1', 'up')], 'me', 'room', 'r1', 'veto', 'retract'))
+  expect(applyVoteMirror([vote('me', 'r1', 'up')], vote('me', 'r1', 'veto'), 'retract'))
     .toEqual([vote('me', 'r1', 'up')]))
 
 test('upCounts 只聚合 up，依店分組', () =>

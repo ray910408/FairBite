@@ -16,13 +16,13 @@ export default function RatingPrompt({ roomId }: { roomId: string }) {
 
   useEffect(() => {
     let live = true
-    supabase.from('dining_history').select('id, rating')
+    void supabase.from('dining_history').select('id, rating')
       .eq('room_id', roomId).maybeSingle() // RLS 只回自己的列
       .then(({ data }) => {
         if (!live || !data) return
         setHistoryId(data.id)
         setRating(data.rating)
-      })
+      }, () => {})
     return () => { live = false }
   }, [roomId])
 

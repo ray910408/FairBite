@@ -29,11 +29,11 @@ export function CandidatesStage({ candidates, keptCount, memberCount, shortlistV
       <CandidateList rows={candidates} />
       {isHost && (
         <div data-action-bar className={`${ACTION_BAR} grid grid-cols-2 gap-3`}>
-          <button className="btn btn-secondary w-full" disabled={editingConditions || startingVoting}
+          <button type="button" className="btn btn-secondary w-full" disabled={editingConditions || startingVoting}
             aria-busy={editingConditions} onClick={actions.askEditConditions}>
             {editingConditions ? <><Spinner className="h-5 w-5" />處理中…</> : '修改條件'}
           </button>
-          <button className="btn btn-primary w-full" disabled={startingVoting || editingConditions}
+          <button type="button" className="btn btn-primary w-full" disabled={startingVoting || editingConditions}
             aria-busy={startingVoting} onClick={actions.onStartVoting}>
             {startingVoting ? <><Spinner className="h-5 w-5" />處理中…</> : '開始投票'}
           </button>

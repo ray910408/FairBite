@@ -44,8 +44,11 @@ export function membersBelowMin(members: { user_id: string }[], counts: Record<s
 }
 
 // 本地先行 merge（比照 votes.ts applyVoteMirror）：權威資料稍後由 Realtime refetch 帶回
-export function applyPickMirror(picks: ShortlistPickRow[], uid: string, roomId: string, rid: string,
-  op: 'cast' | 'retract'): ShortlistPickRow[] {
-  const others = picks.filter(p => !(p.user_id === uid && p.restaurant_id === rid))
-  return op === 'retract' ? others : [...others, { room_id: roomId, user_id: uid, restaurant_id: rid }]
+export function applyPickMirror(
+  picks: ShortlistPickRow[],
+  pick: ShortlistPickRow,
+  op: 'cast' | 'retract',
+): ShortlistPickRow[] {
+  const others = picks.filter(p => !(p.user_id === pick.user_id && p.restaurant_id === pick.restaurant_id))
+  return op === 'retract' ? others : [...others, pick]
 }

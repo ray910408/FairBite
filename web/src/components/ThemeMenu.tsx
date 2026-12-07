@@ -49,7 +49,7 @@ export function ThemeMenu() {
     }
   }, [open])
 
-  const current = OPTIONS.find(o => o.pref === pref)!
+  const current = OPTIONS.find(o => o.pref === pref) ?? OPTIONS[0]
   return (
     // Tab 離開選單就收起，不讓展開的選單蓋在後面的內容上。relatedTarget 為 null 不收：
     // Safari 點按鈕不給焦點，點選項時 blur 的 relatedTarget 是 null，收起來點擊就落空；點外面交給 pointerdown

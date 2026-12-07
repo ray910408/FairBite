@@ -13,14 +13,18 @@ const STEPS = [
   { key: 'decided', label: '定案', numeral: '伍' },
 ] as const
 
+function stepLabel(key: typeof STEPS[number]['key'], fallback: string, status: Room['status']): string {
+  if (key === 'voting' && status === 'relocating') return '換地點'
+  if (key === 'candidates' && status === 'shortlisting') return '初選'
+  return fallback
+}
+
 function Stepper({ status }: { status: Room['status'] }) {
   // relocating／shortlisting 不是獨立步驟：借用投票／候選出爐那格並改標籤
-  const current = STEPS.findIndex(s => s.key === (
-    status === 'relocating' ? 'voting' : status === 'shortlisting' ? 'candidates' : status))
-  // 320px 寬：五格不畫連接線、靠 justify-between 撐開，字距縮到 gap-0.5 才放得下。
-  // 字全是全形，一列要的寬度是 rem 定值，最寬是換地點中（17.625rem，門檻多留 0.125rem 取 17.75rem）：
-  // 容器窄於這個就改成三欄 3+2，第二列對齊第一列的欄位。門檻不分狀態，同一台裝置換階段時步驟列不會忽然變形。
-  // 系統字級再加特大時三欄也放不下最寬的一格（打勾的四字，4rem）：窄於 3×4rem＋兩個 gap 就改兩欄，不讓字疊到隔壁欄
+  let mappedStatus: Room['status'] = status
+  if (status === 'relocating') mappedStatus = 'voting'
+  else if (status === 'shortlisting') mappedStatus = 'candidates'
+  const current = STEPS.findIndex(s => s.key === mappedStatus)
   return (
     <ol className="flex flex-wrap items-center justify-between gap-1 text-xs @max-[17.75rem]:grid @max-[17.75rem]:grid-cols-3 @max-[12.5rem]:grid-cols-2">
       {STEPS.map((s, i) => (
@@ -32,8 +36,7 @@ function Stepper({ status }: { status: Room['status'] }) {
             </span>}
           <span className={i === current ? 'font-bold text-brand underline decoration-2 underline-offset-[5px]'
             : 'text-fg-muted'}>
-            {s.key === 'voting' && status === 'relocating' ? '換地點'
-              : s.key === 'candidates' && status === 'shortlisting' ? '初選' : s.label}
+            {stepLabel(s.key, s.label, status)}
           </span>
         </li>
       ))}
@@ -63,7 +66,7 @@ export function RoomHeader({ room, copied, onCopy, leaveChecking, onLeave }: {
         </Link>
         {/* 12 碼在 320px 塞不下 text-lg + 0.25em 字距，小螢幕縮小、sm 以上維持原樣。
             複製的是邀請連結而非 12 碼：只有 /join/:code 連結能讓訪客不註冊直接入房 */}
-        <button onClick={onCopy} title="複製邀請連結" aria-label={`邀請碼 ${room.code}，點一下複製加入連結`}
+        <button type="button" onClick={onCopy} title="複製邀請連結" aria-label={`邀請碼 ${room.code}，點一下複製加入連結`}
           className="btn btn-quiet min-h-11 gap-1.5 px-1.5 font-mono text-sm sm:gap-2 sm:px-3 sm:text-lg sm:tracking-[0.25em]">
           {room.code}
           {copied ? <Check className="h-4 w-4 text-ok" /> : <Copy className="h-4 w-4 text-fg-muted" />}

@@ -59,12 +59,10 @@ export function LobbyStage({ room, me, isHost, guestsNotReady, settings, search,
       {/* lobby 有兩三個畫面長：搜尋鈕（與誰還沒準備）黏在底部，房主不必捲到最後才看得到 */}
       {isHost && (
         <div data-action-bar className={`${ACTION_BAR} space-y-3`}>
-          <button className="btn btn-primary w-full"
+          <button type="button" className="btn btn-primary w-full"
             disabled={searching || settings.roomSettingsBlocked || !guestsReady || !room.has_location}
             aria-busy={searching} onClick={onSearch}>
-            {searching ? <><Spinner className="h-5 w-5" />搜尋中…</>
-              : !room.has_location ? '請先選擇用餐地點'
-              : guestsReady ? '開始搜尋餐廳' : `還有 ${guestsNotReady} 人還沒準備好`}
+            {searchButtonContent(searching, room.has_location, guestsReady, guestsNotReady)}
           </button>
           {searchSlow && (
             <p role="status" className="text-center text-sm text-fg-muted">
@@ -75,4 +73,10 @@ export function LobbyStage({ room, me, isHost, guestsNotReady, settings, search,
       )}
     </>
   )
+}
+
+function searchButtonContent(searching: boolean, hasLocation: boolean, guestsReady: boolean, guestsNotReady: number) {
+  if (searching) return <><Spinner className="h-5 w-5" />搜尋中…</>
+  if (!hasLocation) return '請先選擇用餐地點'
+  return guestsReady ? '開始搜尋餐廳' : `還有 ${guestsNotReady} 人還沒準備好`
 }
