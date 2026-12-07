@@ -253,6 +253,25 @@ describe('RoomPage 用餐時間草稿', () => {
     expect(mocks.eq).toHaveBeenCalledWith('rooms', 'id', 'room-1')
     expect(alertText()).toBe('用餐時間更新失敗')
   })
+
+  it('自訂時間寫入失敗（count 0）時，時／分下拉還原成已落庫的時間', async () => {
+    const saved = new Date()
+    saved.setHours(18, 0, 0, 0)
+    mocks.roomsWrite.mockResolvedValue({ error: null, count: 0 })
+    await renderRoom(lobby({ room: makeRoom({ meal_time: saved.toISOString() }) }))
+    const hour = () => screen.getByRole<HTMLSelectElement>('combobox', { name: '用餐時間（時）' })
+    const minute = () => screen.getByRole<HTMLSelectElement>('combobox', { name: '用餐時間（分）' })
+    expect([hour().value, minute().value]).toEqual(['18', '00'])
+
+    fireEvent.change(hour(), { target: { value: '19' } })
+    expect(hour().value).toBe('19')
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    await settle()
+
+    expect(mocks.update).toHaveBeenCalledWith('rooms', { meal_time: expect.any(String) }, { count: 'exact' })
+    expect([hour().value, minute().value]).toEqual(['18', '00'])
+    expect(alertText()).toBe('用餐時間更新失敗')
+  })
 })
 
 describe('RoomPage 口味建議卡', () => {

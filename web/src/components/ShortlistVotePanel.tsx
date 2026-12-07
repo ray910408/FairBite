@@ -8,7 +8,7 @@ type Props = {
   onVote: (want: boolean) => void
 }
 
-// 初選表決（CONTEXT.md）：RoomPage 只在候選出爐且可抽候選多於成員數三倍時掛上。
+// 初選表決（CONTEXT.md）：CandidatesStage 只在候選出爐且可抽候選多於成員數三倍時掛上。
 // 嚴格過半由伺服器在同一交易內把房間轉進初選，這裡只負責表達／收回意願
 export default function ShortlistVotePanel({ wantShortlist, yesCount, memberCount, busy, onVote }: Props) {
   const majority = strictMajority(memberCount)
