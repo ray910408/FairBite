@@ -33,6 +33,10 @@ linters:
     presets:
       - std-error-handling
     rules:
+      # QF1008 要把 c.Restaurant.ID 縮成 c.ID；明寫嵌入欄位比較好讀，純風格不擋
+      - linters:
+          - staticcheck
+        text: "QF1008"
       - path: _test\.go$
         linters:
           - errcheck
