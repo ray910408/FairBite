@@ -27,10 +27,9 @@ export function myVetoCount(votes: VoteRow[], uid: string): number {
 
 // D6 本地先行 merge：只取代自己同店同 kind；retract 移除該票。
 // 權威資料稍後由 Realtime refetch 帶回
-export function applyVoteMirror(votes: VoteRow[], uid: string, roomId: string, rid: string,
-  kind: 'up' | 'veto', op: 'cast' | 'retract'): VoteRow[] {
-  return op === 'retract'
-    ? votes.filter(v => !(v.user_id === uid && v.restaurant_id === rid && v.kind === kind))
-    : [...votes.filter(v => !(v.user_id === uid && v.restaurant_id === rid && v.kind === kind)),
-        { room_id: roomId, user_id: uid, restaurant_id: rid, kind }]
+export function applyVoteMirror(votes: VoteRow[], vote: VoteRow, op: 'cast' | 'retract'): VoteRow[] {
+  const rest = votes.filter(
+    v => !(v.user_id === vote.user_id && v.restaurant_id === vote.restaurant_id && v.kind === vote.kind),
+  )
+  return op === 'retract' ? rest : [...rest, vote]
 }

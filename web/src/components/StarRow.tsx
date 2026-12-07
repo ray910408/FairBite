@@ -16,16 +16,23 @@ export default function StarRow({ historyId, onRated }: { historyId: string; onR
   async function submit() {
     setSaveError('')
     setBusy(true)
-    // count:'exact'：RLS 擋下時 204 無 error，只看 error 會誤判成功。
-    // .is('rating', null)：「評了就定案」落實到寫入層——stale 畫面／雙分頁
-    // 送出不得覆寫既有評分（spec 決策 #7；DB 政策本身允許覆寫）
-    const { error, count } = await supabase.from('dining_history')
-      .update({ rating: selected }, { count: 'exact' })
-      .eq('id', historyId).is('rating', null)
-    if (error || count === 0) {
-      setSaveError('評分未儲存：這筆可能已評過，請重新整理')
+    try {
+      // count:'exact'：RLS 擋下時 204 無 error，只看 error 會誤判成功。
+      // .is('rating', null)：「評了就定案」落實到寫入層——stale 畫面／雙分頁
+      // 送出不得覆寫既有評分（spec 決策 #7；DB 政策本身允許覆寫）
+      const { error, count } = await supabase.from('dining_history')
+        .update({ rating: selected }, { count: 'exact' })
+        .eq('id', historyId).is('rating', null)
+      if (error || count === 0) {
+        setSaveError('評分未儲存：這筆可能已評過，請重新整理')
+        setBusy(false)
+      } else {
+        onRated(selected)
+      }
+    } catch {
+      setSaveError('評分未儲存：網路連線失敗，請稍後再試')
       setBusy(false)
-    } else onRated(selected)
+    }
   }
   // 單一欄置中：三個呼叫端的容器排版不同（卡片置中、足跡列靠左），送出鈕都要在星排正下方
   return (

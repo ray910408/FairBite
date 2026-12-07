@@ -36,39 +36,44 @@ func (oh OpeningHours) IsOpenAt(t time.Time) bool {
 	return false
 }
 
+func findMidnightContinuation(spans [][2]int) ([2]int, bool) {
+	for _, span := range spans {
+		if span[0] == 0 {
+			return span, true
+		}
+	}
+	return [2]int{}, false
+}
+
+func (oh OpeningHours) continuousMinutesAfterMidnight(startDay time.Weekday, startMin int) int {
+	minutes := 1440 - startMin
+	for offset := 1; offset <= len(weekdayKeys); offset++ {
+		nextSpans := oh[weekdayKeys[(int(startDay)+offset)%len(weekdayKeys)]]
+		next, found := findMidnightContinuation(nextSpans)
+		if !found {
+			return minutes
+		}
+		minutes += next[1] - next[0]
+		if next != [2]int{0, 1440} {
+			return minutes
+		}
+	}
+	// 七天都連續為 [0,1440]：視為不會打烊，回傳大值避免 closing-soon penalty。
+	return minutes
+}
+
 func (oh OpeningHours) MinutesUntilClose(t time.Time) int {
 	m := minuteOfDay(t)
 	for _, span := range oh[weekdayKeys[t.Weekday()]] {
-		open, close := span[0], span[1]
-		if close > open && m >= open && m < close {
-			if close == 1440 {
-				minutes := 1440 - m
-				for offset := 1; offset <= len(weekdayKeys); offset++ {
-					nextSpans := oh[weekdayKeys[(int(t.Weekday())+offset)%len(weekdayKeys)]]
-					var next [2]int
-					found := false
-					for _, span := range nextSpans {
-						if span[0] == 0 {
-							next = span
-							found = true
-							break
-						}
-					}
-					if !found {
-						return minutes
-					}
-					minutes += next[1] - next[0]
-					if next != [2]int{0, 1440} {
-						return minutes
-					}
-				}
-				// 七天都連續為 [0,1440]：視為不會打烊，回傳大值避免 closing-soon penalty。
-				return minutes
+		open, closeMin := span[0], span[1]
+		if closeMin > open && m >= open && m < closeMin {
+			if closeMin == 1440 {
+				return oh.continuousMinutesAfterMidnight(t.Weekday(), m)
 			}
-			return close - m
+			return closeMin - m
 		}
-		if close <= open && m >= open {
-			return (1440 - m) + close
+		if closeMin <= open && m >= open {
+			return (1440 - m) + closeMin
 		}
 	}
 	prev := weekdayKeys[(int(t.Weekday())+6)%7]

@@ -7,7 +7,7 @@ let lastSearchAt = 0
 const SEARCH_NETWORK_ERROR = '地點搜尋逾時或網路不穩，請稍後再試或改用地圖選點'
 
 // 測試用：模組層 throttle 狀態的唯一重置出口（fake timers 會汙染 lastSearchAt）
-export function _resetSearchThrottleForTests() {
+export function resetSearchThrottleForTests() {
   lastSearchAt = 0
 }
 

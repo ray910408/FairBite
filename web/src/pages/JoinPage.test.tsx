@@ -6,7 +6,8 @@ import { leaveRooms } from '../lib/api'
 import { fetchLeaveRooms, type LeaveRoom } from '../lib/roomMembership'
 import { getUid } from '../lib/uid'
 import { deferred, Landing, settle } from '../test/dom'
-import JoinPage, { validGuestNickname } from './JoinPage'
+import { validGuestNickname } from '../lib/joinErrors'
+import JoinPage from './JoinPage'
 
 // 行為測試：真的 React hooks 跑在 jsdom 上，只在模組邊界 mock——lib/supabase（auth、兩支 RPC、
 // 預設偏好寫入）、lib/api（離房）、lib/roomMembership（房籍查詢）、lib/uid。

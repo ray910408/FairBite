@@ -2,14 +2,14 @@ import { isGoogleSourced } from './placesSource'
 import type { MemberRow, RestaurantRef } from './types'
 
 export function buildGoogleMapsPlaceUrl(
-  name: string, lat: number, lng: number, placeId: string, source: string,
+  r: Pick<RestaurantRef, 'name' | 'lat' | 'lng' | 'place_id' | 'source'>,
 ): string {
   const q = new URLSearchParams({
     api: '1',
-    query: `${name} ${lat},${lng}`,
+    query: `${r.name} ${r.lat},${r.lng}`,
   })
-  if (placeId && isGoogleSourced(source)) {
-    q.set('query_place_id', placeId)
+  if (r.place_id && isGoogleSourced(r.source)) {
+    q.set('query_place_id', r.place_id)
   }
   return `https://www.google.com/maps/search/?${q.toString()}`
 }

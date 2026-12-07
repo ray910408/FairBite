@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  _resetSearchThrottleForTests, loadLastDeparture, loadRoomDeparture, saveLastDeparture, saveRoomDeparture, searchPlaces,
+  resetSearchThrottleForTests, loadLastDeparture, loadRoomDeparture, saveLastDeparture, saveRoomDeparture, searchPlaces,
 } from './departure'
 
 const TPE = { lat: 25.0478, lng: 121.517 }
@@ -9,7 +9,7 @@ describe('searchPlaces', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
-    _resetSearchThrottleForTests()
+    resetSearchThrottleForTests()
   })
 
   it('連續搜尋至少間隔一秒才送出第二個請求', async () => {

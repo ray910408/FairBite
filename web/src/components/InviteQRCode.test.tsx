@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { copyInviteLink, InviteCopyFeedback, InviteQRCode, shareInviteLink } from './InviteQRCode'
+import { copyInviteLink, shareInviteLink } from '../lib/invite'
+import { InviteCopyFeedback, InviteQRCode } from './InviteQRCode'
 
 describe('InviteQRCode', () => {
   afterEach(() => vi.unstubAllGlobals())

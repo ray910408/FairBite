@@ -369,18 +369,23 @@ test('Task 10 慢搜尋提示、卸載清理與登出閘門', async ({ browser }
 })
 
 test('雙使用者完整閉環（投票版）', async ({ browser }) => {
+  // 轉盤動畫本身由 wheel.spec.ts／custom-wheel.spec.ts 驗證；完整閉環開 reducedMotion 跳過 4.2s 轉動等待
   const ctxA = await browser.newContext({
     viewport: { width: 375, height: 812 },
     geolocation: { latitude: 25.0478, longitude: 121.517 },
     permissions: ['geolocation'],
+    reducedMotion: 'reduce',
   })
-  const ctxB = await browser.newContext({ viewport: { width: 375, height: 812 }, permissions: [] })
+  const ctxB = await browser.newContext({
+    viewport: { width: 375, height: 812 },
+    permissions: [],
+    reducedMotion: 'reduce',
+  })
   const a = await ctxA.newPage()
   const b = await ctxB.newPage()
 
   try {
-    await signup(a, 'hostA', true)
-    await signup(b, 'memberB')
+    await Promise.all([signup(a, 'hostA', true), signup(b, 'memberB')])
 
     // A 建房、B 以十二碼邀請碼加入；雙方都看到 2 位成員。
     await createAndJoinRoom(a, b, true)
@@ -733,14 +738,24 @@ test('QR 訪客、改地點、房主繼任與排除重轉閉環', async ({ brows
     viewport: { width: 375, height: 812 },
     geolocation: { latitude: 25.0478, longitude: 121.517 },
     permissions: ['geolocation', 'clipboard-read', 'clipboard-write'],
+    reducedMotion: 'reduce',
   })
-  const guestContext = await browser.newContext({ viewport: { width: 375, height: 812 }, permissions: [] })
-  const otherContext = await browser.newContext({ viewport: { width: 375, height: 812 }, permissions: [] })
+  const guestContext = await browser.newContext({
+    viewport: { width: 375, height: 812 },
+    permissions: [],
+    reducedMotion: 'reduce',
+  })
+  const otherContext = await browser.newContext({
+    viewport: { width: 375, height: 812 },
+    permissions: [],
+    reducedMotion: 'reduce',
+  })
   const host = await hostContext.newPage()
   const guest = await guestContext.newPage()
   const other = await otherContext.newPage()
   try {
-    await signup(host, 'qrHost')
+    // host 與 other 的註冊彼此獨立，平行完成再依序進房（other 仍晚於訪客甲加入，維持繼任順序斷言）
+    await Promise.all([signup(host, 'qrHost'), signup(other, 'qrMember')])
     const { code } = await createRoom(host)
     await expect(host.locator('svg').filter({ has: host.locator('title', { hasText: `加入聚餐 ${code}` }) })).toBeVisible()
     await host.getByRole('button', { name: '複製邀請連結' }).click()
@@ -760,7 +775,6 @@ test('QR 訪客、改地點、房主繼任與排除重轉閉環', async ({ brows
     await expect(guest.getByText('保留這次聚餐紀錄？')).toHaveCount(0)
     await setConditionsAndReady(guest, 1600)
     // other 是比訪客甲晚加入的註冊成員：房主退房時註冊成員優先繼任（訪客房主不能動用付費搜尋）
-    await signup(other, 'qrMember')
     const otherReady = waitForRoomRealtime(other)
     await other.getByLabel('邀請碼').fill(code)
     await other.getByRole('button', { name: '加入', exact: true }).click()
@@ -830,14 +844,14 @@ test('全否決擋抽選（嚴格條件房）', async ({ browser }) => {
   const ctxA = await browser.newContext({
     geolocation: { latitude: 25.0478, longitude: 121.517 },
     permissions: ['geolocation'],
+    reducedMotion: 'reduce',
   })
-  const ctxB = await browser.newContext({ permissions: [] })
+  const ctxB = await browser.newContext({ permissions: [], reducedMotion: 'reduce' })
   const a = await ctxA.newPage()
   const b = await ctxB.newPage()
 
   try {
-    await signup(a, 'strictHostA')
-    await signup(b, 'strictMemberB')
+    await Promise.all([signup(a, 'strictHostA'), signup(b, 'strictMemberB')])
     await createAndJoinRoom(a, b)
 
     // Budget 100 maps to level 1. At 500m the mock fixture stays within the room's four-veto quota.

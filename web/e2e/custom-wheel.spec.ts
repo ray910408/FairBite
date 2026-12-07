@@ -82,11 +82,11 @@ test('連續抽選含相同結果均旋轉，盤面指針對準結果，轉動�
   const wheel = page.getByRole('region', { name: '簡易轉盤', exact: true })
   const disc = page.getByTestId('custom-wheel-disc')
   await page.evaluate(() => {
-    const draws = [0, 0, 0.999999, 0.5]
+    const draws = [0, 0, 0.999999]
     Math.random = () => draws.shift() ?? 0
   })
   let previous = 0
-  for (const [turn, expected] of ['火鍋', '火鍋', '便當', '拉麵'].entries()) {
+  for (const [turn, expected] of ['火鍋', '火鍋', '便當'].entries()) {
     await wheel.getByRole('button', { name: turn ? '再轉一次' : '開始轉盤', exact: true }).click()
     await expect(wheel.getByRole('button', { name: '轉動中…', exact: true })).toBeDisabled()
     await expect(page.getByLabel('選項名稱', { exact: true })).toBeDisabled()

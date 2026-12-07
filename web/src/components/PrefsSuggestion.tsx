@@ -1,10 +1,43 @@
 import { useEffect, useState } from 'react'
-import { supabase } from '../lib/supabase'
-import { getUid } from '../lib/uid'
+import { addDismissed, readDismissed } from '../lib/dismissed'
 import { CUISINE_LABEL, CUISINE_OPTIONS } from '../lib/labels'
 import { suggestCuisines } from '../lib/prefsLearning'
-import { addDismissed, readDismissed } from '../lib/dismissed'
+import { supabase } from '../lib/supabase'
+import { getUid } from '../lib/uid'
 import { Alert } from './icons'
+
+type SuggestionLoadResult =
+  | { kind: 'none' }
+  | { kind: 'error'; message: string }
+  | { kind: 'ready'; uid: string; prefs: Record<string, unknown>; suggestion: string[] }
+
+async function loadSuggestion(isLive: () => boolean): Promise<SuggestionLoadResult> {
+  const me = await getUid()
+  if (!isLive() || !me) return { kind: 'none' }
+  const [
+    { data: profile, error: profileError },
+    { data: history, error: historyError },
+    { data: lowRows, error: lowRowsError },
+  ] = await Promise.all([
+    supabase.rpc('get_my_default_prefs').single(),
+    supabase.from('dining_history')
+      .select('rating, restaurants(cuisine_tags)')
+      .order('decided_at', { ascending: false }).limit(50),
+    supabase.from('dining_history')
+      .select('rating, restaurants(cuisine_tags)').lte('rating', 2),
+  ])
+  if (!isLive()) return { kind: 'none' }
+  if (profileError || historyError || lowRowsError) {
+    return { kind: 'error', message: '口味建議暫時載入失敗；不影響本次聚餐條件' }
+  }
+  if (!profile) return { kind: 'none' }
+  const prefs = (profile.default_prefs ?? {}) as Record<string, unknown>
+  const current = Array.isArray(prefs.cuisines) ? (prefs.cuisines as string[]) : []
+  const tags = suggestCuisines([...(lowRows ?? []), ...(history ?? [])], current,
+    CUISINE_OPTIONS.map(([k]) => k))
+  const dismissed = readDismissed(`prefs-suggest-dismissed:${me}`)
+  return { kind: 'ready', uid: me, prefs, suggestion: tags.filter(t => !dismissed.includes(t)) }
+}
 
 // 偏好學習建議卡（spec §11 P3）：房間頁 lobby 最上方，進房設條件時就看得到。
 // 套用＝寫進預設偏好（之後發起／加入聚餐自動帶入），onApply 同時加進這次的條件（條件已凍結時回 false）；
@@ -20,51 +53,39 @@ export default function PrefsSuggestion({ onApply }: { onApply?: (cuisines: stri
 
   useEffect(() => {
     let live = true
-    ;(async () => {
-      const me = await getUid()
-      if (!live || !me) return
-      const [
-        { data: profile, error: profileError },
-        { data: history, error: historyError },
-        { data: lowRows, error: lowRowsError },
-      ] = await Promise.all([
-        supabase.rpc('get_my_default_prefs').single(),
-        supabase.from('dining_history')
-          .select('rating, restaurants(cuisine_tags)')
-          .order('decided_at', { ascending: false }).limit(50),
-        supabase.from('dining_history')
-          .select('rating, restaurants(cuisine_tags)').lte('rating', 2),
-      ])
+    void loadSuggestion(() => live).then(result => {
       if (!live) return
-      if (profileError || historyError || lowRowsError) {
-        setLoadError('口味建議暫時載入失敗；不影響本次聚餐條件')
-        return
-      }
-      if (!profile) return
-      const dp = (profile.default_prefs ?? {}) as Record<string, unknown>
-      const current = Array.isArray(dp.cuisines) ? (dp.cuisines as string[]) : []
-      const tags = suggestCuisines([...(lowRows ?? []), ...(history ?? [])], current,
-        CUISINE_OPTIONS.map(([k]) => k))
-      const dismissed = readDismissed(`prefs-suggest-dismissed:${me}`)
-      setUid(me)
-      setPrefs(dp)
-      setSuggestion(tags.filter(t => !dismissed.includes(t)))
-    })()
+      if (result.kind === 'error') { setLoadError(result.message); return }
+      if (result.kind !== 'ready') return
+      setUid(result.uid)
+      setPrefs(result.prefs)
+      setSuggestion(result.suggestion)
+    }).catch(() => {
+      if (live) setLoadError('口味建議暫時載入失敗；不影響本次聚餐條件')
+    })
     return () => { live = false }
   }, [])
 
   async function apply() {
     setSaveError('')
     setBusy(true)
-    const cur = Array.isArray(prefs.cuisines) ? (prefs.cuisines as string[]) : []
-    const { error } = await supabase.from('profiles').update({
-      default_prefs: { ...prefs, cuisines: [...new Set([...cur, ...suggestion])] },
-    }).eq('id', uid)
-    setBusy(false)
-    if (error) return setSaveError('偏好儲存失敗，請稍後再試')
-    // 按下準備到伺服器回 ready 之間，卡片還在、條件已凍結：預設偏好照存，但要照實說這次沒改到
-    if (onApply && !onApply(suggestion)) setFrozenNote('已加入預設偏好；這次的條件已凍結，沒有跟著改')
-    setSuggestion([])
+    try {
+      const cur = Array.isArray(prefs.cuisines) ? (prefs.cuisines as string[]) : []
+      const { error } = await supabase.from('profiles').update({
+        default_prefs: { ...prefs, cuisines: [...new Set([...cur, ...suggestion])] },
+      }).eq('id', uid)
+      if (error) {
+        setSaveError('偏好儲存失敗，請稍後再試')
+        return
+      }
+      // 按下準備到伺服器回 ready 之間，卡片還在、條件已凍結：預設偏好照存，但要照實說這次沒改到
+      if (onApply && !onApply(suggestion)) setFrozenNote('已加入預設偏好；這次的條件已凍結，沒有跟著改')
+      setSuggestion([])
+    } catch {
+      setSaveError('偏好儲存失敗，請稍後再試')
+    } finally {
+      setBusy(false)
+    }
   }
 
   if (loadError) {

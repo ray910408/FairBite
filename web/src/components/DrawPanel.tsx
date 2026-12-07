@@ -9,6 +9,11 @@ import ResultCard from './ResultCard'
 import Wheel from './Wheel'
 import { Spinner } from './icons'
 
+function redrawButtonContent(pendingAction: 'draw' | 'confirm' | 'redraw' | null, lastCandidate: boolean) {
+  if (pendingAction === 'redraw') return <><Spinner className="h-5 w-5" />重轉中…</>
+  return lastCandidate ? '排除並回到準備階段' : '排除這家並重轉'
+}
+
 // 抽中待確認／定案：先轉盤，轉完換結果卡；待確認時房主可確認或排除這家重轉。
 // 這次抽選在這台裝置看過就不重播（wheelSeen）
 export default function DrawPanel({ room, draw, candidates, spun, onSpun, me, myUserId, isHost, isGuest,
@@ -57,8 +62,7 @@ export default function DrawPanel({ room, draw, candidates, spun, onSpun, me, my
               <button type="button" className="btn btn-secondary w-full"
                 disabled={pendingAction !== null} aria-busy={pendingAction === 'redraw'}
                 onClick={onRedraw}>
-                {pendingAction === 'redraw' ? <><Spinner className="h-5 w-5" />重轉中…</>
-                  : lastCandidate ? '排除並回到準備階段' : '排除這家並重轉'}
+                {redrawButtonContent(pendingAction, lastCandidate)}
               </button>
               <button type="button" className="btn btn-primary w-full"
                 disabled={pendingAction !== null} aria-busy={pendingAction === 'confirm'}

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -68,6 +67,10 @@ type Excluded struct {
 	Reason string   // 全部原因以「；」串接，含成員歸因
 }
 
+type Weather struct {
+	RainMM float64 // 目前降水量（mm）
+}
+
 func HasKind(ks []string, want string) bool {
 	return slices.Contains(ks, want)
 }
@@ -108,31 +111,21 @@ func rkey(r places.Restaurant) string {
 	return r.PlaceID
 }
 
-// hardExclude 收集「全部」違反的硬性條件（不是只記第一個）：
-// 統計才不受檢查順序污染，且理由帶成員名，UI 能建議「誰」放寬什麼（spec §8）
-func hardExclude(r places.Restaurant, ms []Member, now time.Time, cuisineFilter, accessibilityMode bool) (kinds, reasons []string) {
-	seenKind := map[string]bool{}
-	addKind := func(k string) {
-		if !seenKind[k] {
-			seenKind[k] = true
-			kinds = append(kinds, k)
-		}
-	}
+func checkDietaryExclusion(r places.Restaurant, ms []Member) []string {
+	var reasons []string
 	for _, m := range ms {
 		for _, d := range m.Dietary {
-			if req, strict := weights.DietaryRequires[d]; strict {
-				if !hasTag(r.CuisineTags, req) {
-					addKind("dietary")
-					reasons = append(reasons, fmt.Sprintf("無 %s 認證標籤，%s（%s）無法用餐",
-						req, m.DisplayName, weights.DietaryLabels[d]))
-				}
-				continue
+			if req, strict := weights.DietaryRequires[d]; strict && !hasTag(r.CuisineTags, req) {
+				reasons = append(reasons, fmt.Sprintf("無 %s 認證標籤，%s（%s）無法用餐",
+					req, m.DisplayName, weights.DietaryLabels[d]))
 			}
-			// 不在 DietaryRequires 的舊值沒有正向 Places 證據；相容期安全忽略。
 		}
 	}
-	// 最嚴的那位只在「有設定」的成員裡找：未設定（PriceLevelUnknown）的數值最小，
-	// 若一起比，一位未設定就會關掉全房其他人的預算條件。
+	return reasons
+}
+
+func checkBudgetExclusion(r places.Restaurant, ms []Member) (string, bool) {
+	// 最嚴的那位只在「有設定」的成員裡找：未設定（PriceLevelUnknown）不參與硬排除。
 	maxPriceLevel, minName := weights.PriceLevelUnknown, ""
 	for _, m := range ms {
 		level := weights.BudgetMaxGooglePriceLevel(m.BudgetMax)
@@ -140,94 +133,57 @@ func hardExclude(r places.Restaurant, ms []Member, now time.Time, cuisineFilter,
 			maxPriceLevel, minName = level, m.DisplayName
 		}
 	}
-	// 全員未設定時 maxPriceLevel 仍為 PriceLevelUnknown，依常數契約不參與硬排除；
-	// 少了這道守衛，-1 會排掉所有已知價位（含免費的 0）。
 	if r.PriceLevel >= 0 && maxPriceLevel != weights.PriceLevelUnknown && r.PriceLevel > maxPriceLevel {
-		addKind("budget")
-		reasons = append(reasons, fmt.Sprintf("Google 價位層級「%s」高於 %s 的「%s」偏好",
-			weights.GooglePriceLevelLabels[r.PriceLevel], minName, weights.GooglePriceLevelLabels[maxPriceLevel]))
+		return fmt.Sprintf("Google 價位層級「%s」高於 %s 的「%s」偏好",
+			weights.GooglePriceLevelLabels[r.PriceLevel], minName, weights.GooglePriceLevelLabels[maxPriceLevel]), true
+	}
+	return "", false
+}
+
+func checkCuisineFilterExclusion(r places.Restaurant, ms []Member) bool {
+	anyPref := false
+	for _, m := range ms {
+		if len(m.Cuisines) == 0 {
+			continue
+		}
+		anyPref = true
+		if MemberLikes(m, r) {
+			return false
+		}
+	}
+	return anyPref
+}
+
+// hardExclude 收集「全部」違反的硬性條件（不是只記第一個）：
+// 統計才不受檢查順序污染，且理由帶成員名，UI 能建議「誰」放寬什麼（spec §8）
+func hardExclude(r places.Restaurant, ms []Member, now time.Time, cuisineFilter, accessibilityMode bool) (kinds, reasons []string) {
+	if dietaryReasons := checkDietaryExclusion(r, ms); len(dietaryReasons) > 0 {
+		kinds = append(kinds, "dietary")
+		reasons = append(reasons, dietaryReasons...)
+	}
+	if budgetReason, excluded := checkBudgetExclusion(r, ms); excluded {
+		kinds = append(kinds, "budget")
+		reasons = append(reasons, budgetReason)
 	}
 	// 比照未知價位先例：未知不排除，不能把缺少時段當成用餐時間未營業。
 	if len(r.Hours) > 0 && !r.Hours.IsOpenAt(now) {
-		addKind("closed")
+		kinds = append(kinds, "closed")
 		reasons = append(reasons, "用餐時間未營業")
 	}
-	// Round 3（spec §6／CONTEXT.md 菜系過濾）：房主開啟時，全員偏好聯集成為入池門檻。
-	// 全員皆無偏好＝聯集空＝不作用；命中定義沿用 MemberLikes（tags ∪ query_matches）。
-	if cuisineFilter {
-		anyPref, matched := false, false
-		for _, m := range ms {
-			if len(m.Cuisines) > 0 {
-				anyPref = true
-				if MemberLikes(m, r) {
-					matched = true
-					break
-				}
-			}
-		}
-		if anyPref && !matched {
-			addKind("cuisine")
-			reasons = append(reasons, "不符成員菜系偏好")
-		}
+	if cuisineFilter && checkCuisineFilterExclusion(r, ms) {
+		kinds = append(kinds, "cuisine")
+		reasons = append(reasons, "不符成員菜系偏好")
 	}
 	// 比照未知價位先例：Google 沒給（nil）的店保留，只排除明確標示 false 的。
 	if accessibilityMode && r.WheelchairEntrance != nil && !*r.WheelchairEntrance {
-		addKind("accessibility")
+		kinds = append(kinds, "accessibility")
 		reasons = append(reasons, "Google 標示入口沒有無障礙通道")
 	}
 	return kinds, reasons
 }
 
-type factorFn func(r places.Restaurant, in EngineInput) TraceEntry
-
-// SatisfactionEMA：樣本由舊到新折入；第一筆為初始值。
-// samples 非空（呼叫端保證；空輸入是程式錯誤，panic-fast 優於回傳假中性值，eng review D13）
-func SatisfactionEMA(samples []float64) float64 {
-	ema := samples[0]
-	for _, s := range samples[1:] {
-		ema = weights.EMAAlpha*s + (1-weights.EMAAlpha)*ema
-	}
-	return ema
-}
-
-// lowestSatisfactionMember：至少兩位成員有 EMA 且差距達 FairnessMinGap 才校正；
-// 冷啟動（無資料）或大家一樣滿意時不動（比照 D14 的誠實原則）。
-// 迭代 in.Members（SQL 已按 user_id 排序）而非 map，平手時結果決定性。
-func lowestSatisfactionMember(in EngineInput) string {
-	if len(in.Satisfaction) < 2 {
-		return ""
-	}
-	var lowID string
-	low, high := 2.0, -1.0
-	for _, m := range in.Members {
-		s, ok := in.Satisfaction[m.UserID]
-		if !ok {
-			continue
-		}
-		if s > high {
-			high = s
-		}
-		if len(m.Cuisines) == 0 {
-			// 無偏好可加重：不參與選拔（D22/OV#8——選了也是 no-op 還宣告假校正），
-			// 但其滿足度仍計入比較域 high（PR #5 Codex P2，2026-08-11 裁定：
-			// 混合房的真實不平等必須能觸發校正，否則 2 人房 gap 恆 0）
-			continue
-		}
-		if s < low {
-			low, lowID = s, m.UserID
-		}
-	}
-	if lowID == "" || high-low < weights.FairnessMinGap {
-		return ""
-	}
-	return lowID
-}
-
 // CuisineUnion：本次搜尋要送出的定向檢索詞集合。除了成員勾選的菜系，還包含由嚴格飲食
-// 禁忌（DietaryRequires）推導的檢索詞——素食店在 nearby 的 20 筆熱門裡抽不到
-// （2026-08-16 實測台北車站 1.5km 為 0 家），沒有專屬支線就永遠進不了池。
-// 回傳值同時是 freeze.go under-fetch 不變式的比對基準（freeze.go:46）與
-// memberCuisinesDrifted 的 409 判準（search.go）——三個呼叫端必須共用這一個函式。
+// 禁忌（DietaryRequires）推導的檢索詞。
 func CuisineUnion(ms []Member) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -252,10 +208,6 @@ func CuisineUnion(ms []Member) []string {
 }
 
 // StrictDietaryTerms：從檢索詞集合濾出嚴格禁忌（DietaryRequires）的 key。
-// 存在的理由是 freeze 與 drift 判斷的閘門不對等：菜系只有在 cuisine_filter 開啟時
-// 才是入池門檻（freeze.go 的註解寫下了這個理由），但 DietaryRequires 在 engine.go
-// hardExclude 裡是無條件硬性條件。少跑一支素食檢索＝該成員零候選，與過濾開關無關。
-// 輸入須為 CuisineUnion 的輸出（已排序去重），輸出因此也是排序的，可直接 slices.Equal。
 func StrictDietaryTerms(terms []string) []string {
 	var out []string
 	for _, t := range terms {
@@ -267,9 +219,6 @@ func StrictDietaryTerms(terms []string) []string {
 }
 
 // StrictDietaryUnderFetched：reload 後才要求、而本次 fetch envelope 沒涵蓋的嚴格禁忌詞。
-// 單向是刻意的（PR #18 codex review）：取消一個嚴格禁忌只讓 envelope 變成安全的超集
-// ——多跑了一支定向檢索而已，沒有任何成員的硬性條件漏檢索。這種情況回 409 換不到正確性，
-// 只是把一次已付費的搜尋丟掉再叫 host 重來。反向（新增）才是真的 under-fetch。
 func StrictDietaryUnderFetched(reloaded, fetched []string) bool {
 	for _, t := range StrictDietaryTerms(reloaded) {
 		if !hasTag(fetched, t) {
@@ -279,9 +228,7 @@ func StrictDietaryUnderFetched(reloaded, fetched []string) bool {
 	return false
 }
 
-// MemberLikes：成員任一 cuisine 命中餐廳 tags 或本房查詢命中（query match）。偏好因素與
-// 滿足度樣本（prefHit）共用的唯一命中定義——兩者語意必須同步，改這裡即兩處同時生效
-// （eng review D11；Round 3 起含 query_matches，spec §5.4／ADR-0006）。
+// MemberLikes：成員任一 cuisine 命中餐廳 tags 或本房查詢命中（query match）。
 func MemberLikes(m Member, r places.Restaurant) bool {
 	for _, c := range m.Cuisines {
 		if hasTag(r.CuisineTags, c) || hasTag(r.QueryMatches, c) {
@@ -291,292 +238,45 @@ func MemberLikes(m Member, r places.Restaurant) bool {
 	return false
 }
 
-func prefFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	lowest := lowestSatisfactionMember(in)
-	var wsum, hitsum float64
-	hits := 0
-	for _, m := range in.Members {
-		w := 1.0
-		if m.UserID == lowest {
-			w = weights.FairnessBoostWeight
-		}
-		wsum += w
-		if MemberLikes(m, r) {
-			hitsum += w
-			hits++
-		}
-	}
-	ratio := hitsum / wsum
-	mult := weights.PrefMultMin + (weights.PrefMultMax-weights.PrefMultMin)*ratio
-	reason := fmt.Sprintf("%d/%d 位成員偏好命中", hits, len(in.Members))
-	if lowest != "" {
-		reason += "（已套用成員公平校正）"
-	}
-	return TraceEntry{"preference", mult, reason}
-}
-
-// travelMinutes：單一成員到某距離的通勤分鐘數（overhead + 距離/速度）。
-// distFactor 與 rainFactor 共用——兩個因素對「通勤時間」的定義不許分岔（OV#23）。
-func travelMinutes(m Member, distM float64) float64 {
-	return weights.TransportOverheadMin[m.Transport] + distM/weights.TransportMetersPerMin[m.Transport]
-}
-
-// snapCenter：把圓心座標對齊到固定網格點。所有依賴圓心的計分因素（distFactor、
-// rainFactor、arrivalAt）都先經由這裡取得同一組圓心座標再算距離，之後不再對距離做額外捨入
-// （詳見 weights.go 的 CenterGridM）。經度格寬以對齊後的緯度計算。
-func snapCenter(lat, lng float64) (float64, float64) {
-	const mPerDegLat = 111320.0 // WGS84 平均值；網格用途不需要更精確
-	latGrid := weights.CenterGridM / mPerDegLat
-	snappedLat := math.Round(lat/latGrid) * latGrid
-	lngGrid := weights.CenterGridM / (mPerDegLat * math.Cos(snappedLat*math.Pi/180))
-	return snappedLat, math.Round(lng/lngGrid) * lngGrid
-}
-
-// distFactor：從對齊後的圓心計算距離與通勤時間，計分與 reason 使用同一組數值。
-func distFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	centerLat, centerLng := snapCenter(in.CenterLat, in.CenterLng)
-	dist := places.Haversine(centerLat, centerLng, r.Lat, r.Lng)
-	var sumMult, sumMin, worstMin float64
-	worstTransport := in.Members[0].Transport
-	for _, m := range in.Members {
-		minutes := travelMinutes(m, dist)
-		frac := (minutes - weights.DistBestMin) / (weights.DistWorstMin - weights.DistBestMin)
-		if frac < 0 {
-			frac = 0
-		}
-		if frac > 1 {
-			frac = 1
-		}
-		sumMult += weights.DistMultBest + (weights.DistMultWorst-weights.DistMultBest)*frac
-		sumMin += minutes
-		if minutes > worstMin {
-			worstMin, worstTransport = minutes, m.Transport
-		}
-	}
-	n := float64(len(in.Members))
-	return TraceEntry{"distance", sumMult / n,
-		fmt.Sprintf("平均交通約 %.0f 分鐘（最慢 %.0f 分鐘，%s）",
-			sumMin/n, worstMin, weights.TransportLabels[worstTransport])}
-}
-
-// rainFactor：雨天步行懲罰與 distFactor 共用同一組對齊後的圓心（見 snapCenter）。
-func rainFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	if in.Weather == nil || in.Weather.RainMM < weights.RainThresholdMM {
-		return TraceEntry{Mult: 1.0}
-	}
-	centerLat, centerLng := snapCenter(in.CenterLat, in.CenterLng)
-	dist := places.Haversine(centerLat, centerLng, r.Lat, r.Lng)
-	var sum float64
-	walkers := 0
-	for _, m := range in.Members {
-		if m.Transport != "walking" {
-			sum += 1.0
-			continue
-		}
-		walkers++
-		minutes := travelMinutes(m, dist)
-		frac := (minutes - weights.RainWalkFreeMin) / (weights.RainWalkWorstMin - weights.RainWalkFreeMin)
-		if frac < 0 {
-			frac = 0
-		}
-		if frac > 1 {
-			frac = 1
-		}
-		sum += 1 - (1-weights.RainWalkPenaltyMult)*frac
-	}
-	if walkers == 0 {
-		return TraceEntry{Mult: 1.0}
-	}
-	mult := sum / float64(len(in.Members))
-	if mult > 0.999 {
-		return TraceEntry{"weather", 1.0, "雨天，但步行距離近"}
-	}
-	return TraceEntry{"weather", mult, fmt.Sprintf("雨天，%d 位步行成員路程較遠", walkers)}
-}
-
-func timeSlotOf(t time.Time) string {
-	for slot, hr := range weights.TimeSlotHours { // slot 區間不重疊，map 迭代順序無關
-		if h := t.Hour(); h >= hr[0] && h < hr[1] {
-			return slot
-		}
-	}
-	return ""
-}
-
-func timeSlotFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	slot := timeSlotOf(in.Now)
-	if slot == "" {
-		return TraceEntry{Mult: 1.0}
-	}
-	for _, tag := range weights.TimeSlotBoosts[slot] {
-		if hasTag(r.CuisineTags, tag) {
-			return TraceEntry{"timeslot", weights.TimeSlotBoostMult, weights.TimeSlotLabels[slot] + "加成"}
-		}
-	}
-	return TraceEntry{Mult: 1.0}
-}
-
-// arrivalAt：營業與快打烊的判定時刻。有用餐時間時 Now 就是抵達時刻；馬上出發則加上最慢成員的
-// 交通時間（全員到齊才開吃），距離計算與 distFactor 共用 snapCenter。
-func arrivalAt(r places.Restaurant, in EngineInput) time.Time {
-	if !in.DepartNow {
-		return in.Now
-	}
-	centerLat, centerLng := snapCenter(in.CenterLat, in.CenterLng)
-	dist := places.Haversine(centerLat, centerLng, r.Lat, r.Lng)
-	var worst float64
-	for _, m := range in.Members {
-		worst = max(worst, travelMinutes(m, dist))
-	}
-	return in.Now.Add(time.Duration(worst * float64(time.Minute)))
-}
-
-func closingFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	// 比照未知價位先例：未知不排除，也不臆測即將打烊。
-	if len(r.Hours) == 0 {
-		return TraceEntry{Mult: 1.0}
-	}
-	at := arrivalAt(r, in)
-	left := r.Hours.MinutesUntilClose(at)
-	if left >= 0 && left < weights.ClosingSoonMinutes {
-		closeAt := at.Add(time.Duration(left) * time.Minute)
-		return TraceEntry{"closing_soon", weights.ClosingSoonMult,
-			fmt.Sprintf("%s 打烊", closeAt.Format("15:04"))}
-	}
-	return TraceEntry{"closing_soon", 1.0, "營業時間充裕"}
-}
-
-func voteFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	ups := in.Votes[rkey(r)].Ups
-	if ups == 0 {
-		return TraceEntry{"votes", 1.0, "尚無贊成票"}
-	}
-	return TraceEntry{"votes", 1 + weights.VoteBoostPerUp*float64(ups),
-		fmt.Sprintf("%d 張贊成票", ups)}
-}
-
-// ratingFactor：成員各自選期望的 Google 評分（0 = 不在意），取有選者的平均（捨入到一位小數，
-// 與 reason 顯示的值一致）當基準；店的評分高於基準加權、低於降權，每差一顆星 RatingMultPerStar，
-// 夾在 RatingMultMin～RatingMultMax。沒人選、或 Google 沒給評分的店都中性且不出 chip（未知不臆測）。
-func ratingFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	var sum float64
-	n := 0
-	for _, m := range in.Members {
-		if m.RatingPref > 0 {
-			sum += m.RatingPref
-			n++
-		}
-	}
-	if n == 0 || r.Rating <= 0 {
-		return TraceEntry{Mult: 1.0}
-	}
-	want := math.Round(sum/float64(n)*10) / 10
-	mult := math.Min(weights.RatingMultMax, math.Max(weights.RatingMultMin, 1+weights.RatingMultPerStar*(r.Rating-want)))
-	switch {
-	case r.Rating > want:
-		return TraceEntry{"rating", mult, fmt.Sprintf("Google 評分 %.1f，高於成員期望 %.1f", r.Rating, want)}
-	case r.Rating < want:
-		return TraceEntry{"rating", mult, fmt.Sprintf("Google 評分 %.1f，低於成員期望 %.1f", r.Rating, want)}
-	}
-	return TraceEntry{"rating", 1.0, fmt.Sprintf("Google 評分 %.1f，符合成員期望", r.Rating)}
-}
-
-func gearScale(scales map[string]float64, exploration string) float64 {
-	if s, ok := scales[exploration]; ok {
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
 		return s
 	}
-	return scales["balanced"]
+	end := maxBytes - len("…")
+	for !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
 }
 
-// effectiveRecommended：扣掉該候選在本房 search 收到的自房 +1（每位成員一次）後推薦次數（clamp 0）。
-// state machine 保證每房只 search 一次，0006 又在 search 後凍結成員；故本房 +1 精確為 len(Members)。
-func effectiveRecommended(r places.Restaurant, c ExposureCount, in EngineInput) int {
-	n := c.Recommended
-	if in.ExposureCounted[rkey(r)] {
-		n -= len(in.Members)
+func classifyRestaurant(r places.Restaurant, in EngineInput) (Excluded, bool) {
+	if in.BatchExcluded[rkey(r)] {
+		return Excluded{Restaurant: r, Kinds: []string{"batch"}, Reason: "本批已排除"}, true
 	}
-	if n < 0 {
-		n = 0
+	localArrival := restaurantLocalTime(r, arrivalAt(r, in))
+	if in.ShortlistExcluded[rkey(r)] {
+		// 同時命中的硬性條件照列在後，UI 才不會吃掉原本理由；shortlist 固定排第一（落選旗標靠它持久化）
+		kinds, reasons := hardExclude(r, in.Members, localArrival, in.CuisineFilter, in.AccessibilityMode)
+		return Excluded{r, append([]string{"shortlist"}, kinds...),
+			strings.Join(append([]string{"初選無人圈選"}, reasons...), "；")}, true
 	}
-	return n
+	if kinds, reasons := hardExclude(r, in.Members, localArrival, in.CuisineFilter, in.AccessibilityMode); len(kinds) > 0 {
+		return Excluded{r, kinds, strings.Join(reasons, "；")}, true
+	}
+	if v := in.Votes[rkey(r)]; len(v.Vetoers) > 0 {
+		return Excluded{r, []string{"veto"},
+			fmt.Sprintf("遭 %s 否決（可收回）", strings.Join(v.Vetoers, "、"))}, true
+	}
+	return Excluded{}, false
 }
-
-// allCandidatesNew：全場存活候選皆未被推薦過（區域首搜的常態）。
-// ponytail: O(n²)（每家候選掃一次全場），n ≤ 數十，夠用
-func allCandidatesNew(in EngineInput) bool {
-	for _, r := range in.Restaurants {
-		if effectiveRecommended(r, in.Exposure[rkey(r)], in) != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func exposureFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	c := in.Exposure[rkey(r)]
-	if effectiveRecommended(r, c, in) == 0 {
-		scale := gearScale(weights.NewStoreBonusScale, in.Exploration)
-		if scale == 0 {
-			return TraceEntry{Mult: 1.0} // 熟悉檔：新店加成關閉，不出 chip
-		}
-		// 全場皆新（區域首搜常態）：一致加成會在正規化後抵銷 → 中性且不出 chip，
-		// 不產生虛構 trace（eng review D21/OV#7）。只有「舊場景中新出現的店」有相對加成。
-		if allCandidatesNew(in) {
-			return TraceEntry{Mult: 1.0}
-		}
-		return TraceEntry{"exposure", 1 + (weights.NewStoreBonusMult-1)*scale, "新出現的店家"}
-	}
-	if c.Chosen == 0 {
-		return TraceEntry{"exposure", 1.0, "推薦過但尚未中選"}
-	}
-	penaltyScale := gearScale(weights.ChosenPenaltyScale, in.Exploration)
-	if penaltyScale == 0 {
-		return TraceEntry{Mult: 1.0} // 熟悉檔：熟店降權關閉（eng review D8），不出誤導性 chip
-	}
-	// 人均中選次數（D21/OV#5）：Chosen 是跨成員總和，不除人數會隨房間人數暴衝
-	frac := float64(c.Chosen) / (float64(weights.ChosenPenaltyAtCount) * float64(len(in.Members)))
-	if frac > 1 {
-		frac = 1
-	}
-	frac = math.Round(frac*2) / 2 // coarse group statistic, never publish exact counts
-	mult := 1 - (1-weights.ChosenPenaltyMult)*frac*penaltyScale
-	return TraceEntry{"exposure", mult, "依群體曝光概況調整"}
-}
-
-func recencyFactor(r places.Restaurant, in EngineInput) TraceEntry {
-	c := in.Recency[rkey(r)]
-	eff := (float64(c.Fresh) + weights.RecencyFadingWeight*float64(c.Fading)) / float64(len(in.Members))
-	eff = math.Round(eff*2) / 2
-	scale := gearScale(weights.RecencyPenaltyScale, in.Exploration)
-	mult := 1 - (1-weights.RecencyFloorMult)*eff*scale
-	return TraceEntry{"recency", mult, "依群體近期用餐概況調整"}
-}
-
-var factors = []factorFn{prefFactor, distFactor, closingFactor, voteFactor, recencyFactor, exposureFactor, rainFactor, timeSlotFactor, ratingFactor}
 
 func Evaluate(in EngineInput) EngineResult {
 	var res EngineResult
 	survivors := make([]places.Restaurant, 0, len(in.Restaurants))
 	for _, r := range in.Restaurants {
-		if in.BatchExcluded[rkey(r)] {
-			res.Excluded = append(res.Excluded, Excluded{Restaurant: r,
-				Kinds: []string{"batch"}, Reason: "本批已排除"})
-			continue
-		}
-		if in.ShortlistExcluded[rkey(r)] {
-			// 同時命中的硬性條件照列在後，UI 才不會吃掉原本理由；shortlist 固定排第一（落選旗標靠它持久化）
-			kinds, reasons := hardExclude(r, in.Members, restaurantLocalTime(r, arrivalAt(r, in)), in.CuisineFilter, in.AccessibilityMode)
-			res.Excluded = append(res.Excluded, Excluded{r, append([]string{"shortlist"}, kinds...),
-				strings.Join(append([]string{"初選無人圈選"}, reasons...), "；")})
-			continue
-		}
-		if kinds, reasons := hardExclude(r, in.Members, restaurantLocalTime(r, arrivalAt(r, in)), in.CuisineFilter, in.AccessibilityMode); len(kinds) > 0 {
-			res.Excluded = append(res.Excluded, Excluded{r, kinds, strings.Join(reasons, "；")})
-			continue
-		}
-		if v := in.Votes[rkey(r)]; len(v.Vetoers) > 0 {
-			res.Excluded = append(res.Excluded, Excluded{r, []string{"veto"},
-				fmt.Sprintf("遭 %s 否決（可收回）", strings.Join(v.Vetoers, "、"))})
+		if ex, excluded := classifyRestaurant(r, in); excluded {
+			ex.Reason = truncateUTF8Bytes(ex.Reason, 2048)
+			res.Excluded = append(res.Excluded, ex)
 			continue
 		}
 		survivors = append(survivors, r)
@@ -598,16 +298,6 @@ func Evaluate(in EngineInput) EngineResult {
 		res.Kept = append(res.Kept, c)
 	}
 	normalize(res.Kept)
-	for i := range res.Excluded {
-		reason := res.Excluded[i].Reason
-		if len(reason) > 2048 {
-			end := 2048 - len("…")
-			for !utf8.RuneStart(reason[end]) {
-				end--
-			}
-			res.Excluded[i].Reason = reason[:end] + "…"
-		}
-	}
 	return res
 }
 
@@ -619,8 +309,4 @@ func normalize(kept []Candidate) {
 	for i := range kept {
 		kept[i].Probability = kept[i].Score / sum
 	}
-}
-
-type Weather struct {
-	RainMM float64 // 目前降水量（mm）
 }

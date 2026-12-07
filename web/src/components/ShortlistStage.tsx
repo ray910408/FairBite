@@ -38,27 +38,31 @@ export function ShortlistStage({ candidates, members, shortlistPicks, picksByMem
         {isHost && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <button className="btn btn-secondary w-full"
+              <button type="button" className="btn btn-secondary w-full"
                 disabled={editingConditions || startingVoting || shortlistBusy}
                 aria-busy={editingConditions} onClick={actions.askEditConditions}>
                 {editingConditions ? <><Spinner className="h-5 w-5" />處理中…</> : '修改條件'}
               </button>
-              <button className="btn btn-quiet w-full"
+              <button type="button" className="btn btn-quiet w-full"
                 disabled={shortlistBusy || startingVoting || editingConditions}
                 aria-busy={shortlistBusy} onClick={actions.askCancelShortlist}>
                 {shortlistBusy ? <><Spinner className="h-5 w-5" />處理中…</> : '取消初選'}
               </button>
             </div>
-            <button className="btn btn-primary w-full"
+            <button type="button" className="btn btn-primary w-full"
               disabled={shortlistUnfinished > 0 || startingVoting || editingConditions || shortlistBusy}
               aria-busy={startingVoting} onClick={actions.onStartVoting}>
-              {startingVoting ? <><Spinner className="h-5 w-5" />處理中…</>
-                : shortlistUnfinished > 0 ? `還有 ${shortlistUnfinished} 人沒圈滿 ${SHORTLIST_PICK_MIN} 家`
-                : '開始投票'}
+              {startVotingButtonContent(startingVoting, shortlistUnfinished)}
             </button>
           </div>
         )}
       </div>
     </>
   )
+}
+
+function startVotingButtonContent(startingVoting: boolean, unfinished: number) {
+  if (startingVoting) return <><Spinner className="h-5 w-5" />處理中…</>
+  if (unfinished > 0) return `還有 ${unfinished} 人沒圈滿 ${SHORTLIST_PICK_MIN} 家`
+  return '開始投票'
 }

@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -87,8 +86,7 @@ func handleShortlistVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.P
 		Want    *bool  `json:"want"`
 		Version *int64 `json:"version"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Want == nil || req.Version == nil || *req.Version < 0 {
+	if decodeJSONBody(w, r, maxSmallJSONBodyBytes, &req) != nil || req.Want == nil || req.Version == nil || *req.Version < 0 {
 		jsonError(w, http.StatusBadRequest, "初選表決格式不正確")
 		return
 	}
@@ -103,30 +101,14 @@ func handleShortlistVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.P
 		if status, err = lockRoomForMember(ctx, tx, roomID, uid, *req.Version); err != nil {
 			return err
 		}
-		if status != "candidates" {
+		if status != statusCandidates {
 			return shortlistRejected("初選表決只在候選出爐時開放")
 		}
 		if !*req.Want {
 			_, err = tx.Exec(ctx, `delete from shortlist_votes where room_id=$1 and user_id=$2`, roomID, uid)
 			return err
 		}
-		var open bool
-		if err := tx.QueryRow(ctx, `select
-			(select count(*) from room_candidates where room_id=$1 and status='kept') >
-			(select count(*) from room_members where room_id=$1) * $2`, roomID, ShortlistGatePerMember).Scan(&open); err != nil {
-			return err
-		}
-		if !open {
-			return shortlistRejected(fmt.Sprintf("候選沒有超過成員數的 %d 倍，不需要初選", ShortlistGatePerMember))
-		}
-		if _, err := tx.Exec(ctx, `insert into shortlist_votes(room_id,user_id) values($1,$2) on conflict do nothing`,
-			roomID, uid); err != nil {
-			return err
-		}
-		passed, err := passShortlistMajority(ctx, tx, roomID)
-		if passed {
-			status = "shortlisting"
-		}
+		status, err = castShortlistVoteInTx(ctx, tx, roomID, uid)
 		return err
 	})
 	if err != nil {
@@ -136,6 +118,56 @@ func handleShortlistVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.P
 	jsonOK(w, map[string]string{"status": status})
 }
 
+func castShortlistVoteInTx(ctx context.Context, tx pgx.Tx, roomID, uid string) (string, error) {
+	var open bool
+	if err := tx.QueryRow(ctx, `select
+		(select count(*) from room_candidates where room_id=$1 and status='kept') >
+		(select count(*) from room_members where room_id=$1) * $2`, roomID, ShortlistGatePerMember).Scan(&open); err != nil {
+		return "", err
+	}
+	if !open {
+		return "", shortlistRejected(fmt.Sprintf("候選沒有超過成員數的 %d 倍，不需要初選", ShortlistGatePerMember))
+	}
+	if _, err := tx.Exec(ctx, `insert into shortlist_votes(room_id,user_id) values($1,$2) on conflict do nothing`,
+		roomID, uid); err != nil {
+		return "", err
+	}
+	passed, err := passShortlistMajority(ctx, tx, roomID)
+	if err != nil {
+		return "", err
+	}
+	if passed {
+		return statusShortlisting, nil
+	}
+	return statusCandidates, nil
+}
+
+func castPickInTx(ctx context.Context, tx pgx.Tx, roomID, uid, restaurantID string) (int, error) {
+	var kept, already bool
+	if err := tx.QueryRow(ctx, `select
+		exists(select 1 from room_candidates where room_id=$1 and restaurant_id=$3 and status='kept'),
+		exists(select 1 from shortlist_picks where room_id=$1 and user_id=$2 and restaurant_id=$3)`,
+		roomID, uid, restaurantID).Scan(&kept, &already); err != nil {
+		return 0, err
+	}
+	if !kept {
+		return 0, shortlistRejected("這家店不在候選中")
+	}
+	var picks int
+	if err := tx.QueryRow(ctx, keptPicksSQL, roomID, uid).Scan(&picks); err != nil {
+		return 0, err
+	}
+	if already {
+		return picks, nil // 冪等：重送不佔額度
+	}
+	if picks >= ShortlistPickMax {
+		return 0, shortlistRejected(fmt.Sprintf("每人最多圈選 %d 家", ShortlistPickMax))
+	}
+	_, err := tx.Exec(ctx, `insert into shortlist_picks(room_id,user_id,restaurant_id) values($1,$2,$3)`,
+		roomID, uid, restaurantID)
+	return picks + 1, err
+}
+
 func handlePick(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 	var req struct {
 		RestaurantID string `json:"restaurant_id"`
@@ -143,8 +175,7 @@ func handlePick(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 		Version      *int64 `json:"version"`
 	}
 	var parsed pgtype.UUID
-	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if json.NewDecoder(r.Body).Decode(&req) != nil || (req.Op != "cast" && req.Op != "retract") ||
+	if decodeJSONBody(w, r, maxSmallJSONBodyBytes, &req) != nil || (req.Op != "cast" && req.Op != "retract") ||
 		req.Version == nil || *req.Version < 0 || parsed.Scan(req.RestaurantID) != nil {
 		jsonError(w, http.StatusBadRequest, "圈選格式不正確")
 		return
@@ -160,7 +191,7 @@ func handlePick(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 		if err != nil {
 			return err
 		}
-		if status != "shortlisting" {
+		if status != statusShortlisting {
 			return shortlistRejected("目前不在初選階段")
 		}
 		if req.Op == "retract" {
@@ -170,28 +201,7 @@ func handlePick(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 			}
 			return tx.QueryRow(ctx, keptPicksSQL, roomID, uid).Scan(&picks)
 		}
-		var kept, already bool
-		if err := tx.QueryRow(ctx, `select
-			exists(select 1 from room_candidates where room_id=$1 and restaurant_id=$3 and status='kept'),
-			exists(select 1 from shortlist_picks where room_id=$1 and user_id=$2 and restaurant_id=$3)`,
-			roomID, uid, req.RestaurantID).Scan(&kept, &already); err != nil {
-			return err
-		}
-		if !kept {
-			return shortlistRejected("這家店不在候選中")
-		}
-		if err := tx.QueryRow(ctx, keptPicksSQL, roomID, uid).Scan(&picks); err != nil {
-			return err
-		}
-		if already {
-			return nil // 冪等：重送不佔額度
-		}
-		if picks >= ShortlistPickMax {
-			return shortlistRejected(fmt.Sprintf("每人最多圈選 %d 家", ShortlistPickMax))
-		}
-		_, err = tx.Exec(ctx, `insert into shortlist_picks(room_id,user_id,restaurant_id) values($1,$2,$3)`,
-			roomID, uid, req.RestaurantID)
-		picks++
+		picks, err = castPickInTx(ctx, tx, roomID, uid, req.RestaurantID)
 		return err
 	})
 	if err != nil {
@@ -212,7 +222,7 @@ func handleCancelShortlist(w http.ResponseWriter, r *http.Request, pool *pgxpool
 		if err := assertHostInTx(ctx, tx, room.ID, UserID(r)); err != nil {
 			return err
 		}
-		if err := TransitionRoom(ctx, tx, room.ID, "shortlisting", "candidates"); err != nil {
+		if err := TransitionRoom(ctx, tx, room.ID, statusShortlisting, statusCandidates); err != nil {
 			return err
 		}
 		for _, q := range []string{`delete from shortlist_picks where room_id=$1`, `delete from shortlist_votes where room_id=$1`} {
@@ -226,7 +236,7 @@ func handleCancelShortlist(w http.ResponseWriter, r *http.Request, pool *pgxpool
 		shortlistError(w, err)
 		return
 	}
-	jsonOK(w, map[string]string{"status": "candidates"})
+	jsonOK(w, map[string]string{"status": statusCandidates})
 }
 
 // freezeShortlist：開始投票時定案落選名單（ADR-0010）。前置：呼叫端持有 room lock，

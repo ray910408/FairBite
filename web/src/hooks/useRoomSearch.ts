@@ -46,8 +46,32 @@ export function useRoomSearch(room: Room | null, { conditionsFlush, flushRoomWri
     }
   }, [])
 
+  function armSlowTimer(isCurrent: () => boolean) {
+    if (!isCurrent()) return
+    const slowTimer = setTimeout(() => {
+      if (searchSlowTimer.current === slowTimer && isCurrent()) setSearchSlow(true)
+    }, SEARCH_SLOW_STATUS_MS)
+    searchSlowTimer.current = slowTimer
+  }
+
+  function finishSearch(controller: AbortController, currentRequest: boolean) {
+    if (searchAbort.current === controller) {
+      searchAbort.current = undefined
+      searchInFlight.current = false
+    }
+    if (!currentRequest) return
+    const timer = searchSlowTimer.current
+    searchSlowTimer.current = undefined
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      setSearchSlow(false)
+    }
+    setSearching(false)
+  }
+
   async function onSearch() {
-    if (searchInFlight.current || !guestsReady.current) return
+    if (!room || searchInFlight.current || !guestsReady.current) return
+    const roomId = room.id
     searchInFlight.current = true
     const generation = ++searchGeneration.current
     const controller = new AbortController()
@@ -62,37 +86,17 @@ export function useRoomSearch(room: Room | null, { conditionsFlush, flushRoomWri
         flushRoomWrites(),
       ])
       if (!isCurrent() || !conditionsOK || !roomSettingsOK || !guestsReady.current) return
-      const o = await searchRoom(room!.id, {
+      const outcome = await searchRoom(roomId, {
         signal: controller.signal,
-        onRequestStart: () => {
-          if (!isCurrent()) return
-          const slowTimer = setTimeout(() => {
-            if (searchSlowTimer.current === slowTimer && isCurrent()) setSearchSlow(true)
-          }, SEARCH_SLOW_STATUS_MS)
-          searchSlowTimer.current = slowTimer
-        },
+        onRequestStart: () => armSlowTimer(isCurrent),
       })
       if (!isCurrent()) return
-      setActionError(o.error ?? '')
-      setActionWarning(o.warning ?? '')
+      setActionError(outcome.error ?? '')
+      setActionWarning(outcome.warning ?? '')
     } catch {
-      if (!isCurrent()) return
-      setActionError('搜尋失敗：無法連線到伺服器')
+      if (isCurrent()) setActionError('搜尋失敗：無法連線到伺服器')
     } finally {
-      const currentRequest = isCurrent()
-      if (searchAbort.current === controller) {
-        searchAbort.current = undefined
-        searchInFlight.current = false
-      }
-      if (currentRequest) {
-        const timer = searchSlowTimer.current
-        searchSlowTimer.current = undefined
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          setSearchSlow(false)
-        }
-        setSearching(false)
-      }
+      finishSearch(controller, isCurrent())
     }
   }
 

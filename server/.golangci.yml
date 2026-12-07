@@ -1,0 +1,45 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - funlen
+    - gocyclo
+    - govet
+    - ineffassign
+    - nestif
+    - staticcheck
+    - unused
+
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+    funlen:
+      lines: 85
+      statements: 55
+      ignore-comments: true
+    gocyclo:
+      min-complexity: 16
+    nestif:
+      min-complexity: 5
+
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go$
+        linters:
+          - errcheck
+          - funlen
+          - gocyclo
+          - nestif
+
+formatters:
+  enable:
+    - gofmt

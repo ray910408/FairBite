@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import TrendChart, { trendPoints } from './TrendChart'
+import { trendPoints } from '../lib/trendPoints'
+import TrendChart from './TrendChart'
 
 describe('trendPoints', () => {
   it('★5 貼上緣、★1 貼下緣、x 平均分布（pad=16）', () => {

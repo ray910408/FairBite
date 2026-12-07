@@ -281,8 +281,14 @@ func UpsertRestaurants(ctx context.Context, tx pgx.Tx, rs []places.Restaurant, s
 		if rs[i].CuisineTags == nil {
 			rs[i].CuisineTags = []string{}
 		}
-		tags, _ := json.Marshal(rs[i].CuisineTags)
-		hours, _ := json.Marshal(rs[i].Hours)
+		tags, err := json.Marshal(rs[i].CuisineTags)
+		if err != nil {
+			return nil, fmt.Errorf("marshal %s tags: %w", rs[i].PlaceID, err)
+		}
+		hours, err := json.Marshal(rs[i].Hours)
+		if err != nil {
+			return nil, fmt.Errorf("marshal %s hours: %w", rs[i].PlaceID, err)
+		}
 		b.Queue(`
 			insert into restaurants (place_id, name, primary_type, cuisine_tags, price_level, lat, lng, address, opening_hours, rating, source, time_zone, wheelchair_entrance, fetched_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, nullif($12, ''), $13, now())
@@ -351,11 +357,8 @@ func LoadCachedRestaurants(ctx context.Context, q querier, lat, lng float64, rad
 			continue
 		}
 		r.PrimaryType = primaryType.String
-		if err := json.Unmarshal(tags, &r.CuisineTags); err != nil {
-			return nil, fmt.Errorf("restaurant %s tags: %w", r.PlaceID, err)
-		}
-		if err := json.Unmarshal(hours, &r.Hours); err != nil {
-			return nil, fmt.Errorf("restaurant %s hours: %w", r.PlaceID, err)
+		if err := unmarshalRestaurantJSON(&r, tags, hours); err != nil {
+			return nil, err
 		}
 		if places.Haversine(lat, lng, r.Lat, r.Lng) <= float64(radiusM) {
 			out = append(out, r)
@@ -373,7 +376,10 @@ func ReplaceCandidates(ctx context.Context, tx pgx.Tx, roomID string, res engine
 	// 的是同一組店，只刪過期列會刪到 0 列、不發訊號；pending.go 確認時得主失效的分支只靠這個訊號
 	b.Queue(`delete from room_candidates where room_id = $1`, roomID)
 	for _, c := range res.Kept {
-		trace, _ := json.Marshal(c.Trace)
+		trace, err := json.Marshal(c.Trace)
+		if err != nil {
+			return fmt.Errorf("marshal trace for %s: %w", c.Restaurant.ID, err)
+		}
 		b.Queue(`
 			insert into room_candidates
 				(room_id, restaurant_id, status, probability, weight_breakdown, exposure_counted, query_matches, batch_excluded)
@@ -442,11 +448,8 @@ func LoadRoomRestaurants(ctx context.Context, q querier, roomID string) ([]place
 			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &counted, &r.QueryMatches, &r.TimeZone, &r.WheelchairEntrance); err != nil {
 			return r, err
 		}
-		if err := json.Unmarshal(tags, &r.CuisineTags); err != nil {
-			return r, fmt.Errorf("restaurant %s tags: %w", r.PlaceID, err)
-		}
-		if err := json.Unmarshal(hours, &r.Hours); err != nil {
-			return r, fmt.Errorf("restaurant %s hours: %w", r.PlaceID, err)
+		if err := unmarshalRestaurantJSON(&r, tags, hours); err != nil {
+			return r, err
 		}
 		exposureCounted[r.ID] = counted
 		return r, nil
@@ -455,4 +458,14 @@ func LoadRoomRestaurants(ctx context.Context, q querier, roomID string) ([]place
 		return nil, nil, err
 	}
 	return out, exposureCounted, nil
+}
+
+func unmarshalRestaurantJSON(r *places.Restaurant, tags, hours []byte) error {
+	if err := json.Unmarshal(tags, &r.CuisineTags); err != nil {
+		return fmt.Errorf("restaurant %s tags: %w", r.PlaceID, err)
+	}
+	if err := json.Unmarshal(hours, &r.Hours); err != nil {
+		return fmt.Errorf("restaurant %s hours: %w", r.PlaceID, err)
+	}
+	return nil
 }

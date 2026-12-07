@@ -1,0 +1,24 @@
+#!/usr/bin/env sh
+set -eu
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
+[ -z "$STAGED" ] && exit 0
+
+if printf '%s\n' "$STAGED" | grep -Eq '^(web/|\.github/workflows/)'; then
+  echo "[pre-commit] Checking web oxlint and quality guardrails..."
+  (
+    cd web
+    npm run lint
+    npx vitest run src/lib/codeQuality.test.ts src/lib/workflowSecurity.test.ts
+  )
+fi
+
+if printf '%s\n' "$STAGED" | grep -Eq '^server/.*\.go$'; then
+  echo "[pre-commit] Checking Go formatting, vet, and AST guardrails..."
+  (
+    cd server
+    go vet ./...
+    # TestGoFormatting normalizes CRLF -> LF so Windows checkouts don't false-fail on untouched files.
+    go test -run '^(TestGoFormatting|TestCodeQualityGuardrails)$' .
+  )
+fi
