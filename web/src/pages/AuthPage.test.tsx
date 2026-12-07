@@ -257,6 +257,17 @@ describe('驗證信回跳', () => {
     expect(landed()).toBe('到了 /（REPLACE）')
   })
 
+  // 封鎖網站資料時讀升級標記會丟錯：當作沒有標記，不能讓整段回跳處理被 .catch 吞掉
+  it('封鎖網站資料時同瀏覽器點確認信仍進首頁', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    emailCallback.pending = true
+    signedIn({ id: 'new-user', is_anonymous: false, email: 'new@gmail.com', email_confirmed_at: CONFIRMED_AT })
+    await renderAuth()
+    expect(landed()).toBe('到了 /（REPLACE）')
+  })
+
   it('訪客升級的確認信回跳：留在本頁設定密碼，不進首頁', async () => {
     emailCallback.pending = true
     const confirmed = upgrading('guest@gmail.com', CONFIRMED_AT)
@@ -428,6 +439,18 @@ describe('訪客登入既有帳號', () => {
     expect(dialog()).toBeTruthy()
     expect(auth.signInWithPassword).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalledWith('/api/leave', expect.anything())
+  })
+
+  it('封鎖網站資料時訪客登入既有帳號仍開離房確認', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError')
+    })
+    currentUser(GUEST)
+    signedIn(GUEST)
+    await renderAuth()
+    fillLogin('member@example.com')
+    await submit()
+    expect(within(dialog()).getByRole('heading', { name: '切換到既有帳號？' })).toBeTruthy()
   })
 
   it('離房確認開著時背景 inert；Esc 也能關，關掉後背景恢復', async () => {
@@ -712,6 +735,22 @@ describe('訪客升級成正式帳號', () => {
 
     expect(auth.updateUser).not.toHaveBeenCalled()
     expect(screen.getByRole('alert')).toBeTruthy()
+    expect(submitButton().disabled).toBe(false)
+  })
+
+  it('封鎖網站資料時不打後端升級檢查，直接說明無法註冊', async () => {
+    currentUser(GUEST)
+    signedIn(GUEST)
+    const blocked = () => { throw new DOMException('Blocked', 'SecurityError') }
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
+    await renderAuth('/auth?mode=register')
+    fill('Email', 'guest@gmail.com')
+    await submit()
+
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/auth/validate-upgrade-email', expect.anything())
+    expect(auth.updateUser).not.toHaveBeenCalled()
+    expect(alertText()).toBe('瀏覽器無法儲存網站資料，無法完成註冊；請允許本站儲存資料後再試')
     expect(submitButton().disabled).toBe(false)
   })
 

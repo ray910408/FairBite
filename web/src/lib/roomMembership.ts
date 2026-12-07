@@ -69,7 +69,8 @@ export async function fetchLeaveRooms(): Promise<LeaveRoom[] | null> {
         stale: isStaleRoom(r.rooms.created_at, r.rooms.meal_time),
       })
     }
-    return [...byRoom.values()]
+    // PostgREST 回傳順序不保證：固定排序，多房確認框的排列才不會每次不同
+    return [...byRoom.values()].sort((a, b) => a.id.localeCompare(b.id))
   } catch {
     return null
   } finally {
