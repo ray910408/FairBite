@@ -1,4 +1,4 @@
-package main
+package places
 
 // arch c7：tag 詞彙紀律測試——CUISINE_OPTIONS/DIETARY_OPTIONS 是使用者可選的詞彙，
 // 但詞彙的生產者是 provider adapter（places_google.go googleTypeTags、mockdata.go）。
@@ -13,13 +13,15 @@ import (
 	"slices"
 	"sort"
 	"testing"
+
+	"server/internal/weights"
 )
 
 // webOptionKeys 讀 web 端 labels.ts 並以 regex 抽出指定 OPTIONS 常數的 key
-// （元素形如 ['japanese', '日式']）。路徑相對 server/，依賴 repo 的 server/ ↔ web/ 佈局。
+// （元素形如 ['japanese', '日式']）。路徑相對 server/internal/places/，依賴 repo 的 server/ ↔ web/ 佈局。
 func webOptionKeys(t *testing.T, constName string) []string {
 	t.Helper()
-	src, err := os.ReadFile("../web/src/lib/labels.ts")
+	src, err := os.ReadFile("../../../web/src/lib/labels.ts")
 	if err != nil {
 		t.Fatalf("讀 labels.ts 失敗（測試依賴 repo 佈局 server/ ↔ web/）：%v", err)
 	}
@@ -110,16 +112,16 @@ func TestCuisineOptionsAdapterGaps(t *testing.T) {
 func TestCuisineSearchQueriesCoverAllCuisineOptions(t *testing.T) {
 	// codex #4 校正：該檔的 web key 清單取得方式是 webOptionKeys(t, "CUISINE_OPTIONS")（c7 既有 helper）
 	for _, key := range webOptionKeys(t, "CUISINE_OPTIONS") {
-		if _, ok := CuisineSearchQueries[key]; !ok {
+		if _, ok := weights.CuisineSearchQueries[key]; !ok {
 			t.Errorf("菜系 %q 沒有 Text Search 查詢詞——定向檢索會對它靜默失效（fan-out 的 continue 分支）", key)
 		}
 	}
 }
 
-// 反向：檢索詞聯集只來自成員選得到的值（cuisineUnion：菜系＋嚴格禁忌），表裡多出的 key 是死查詢詞或打錯字。
+// 反向：檢索詞聯集只來自成員選得到的值（CuisineUnion：菜系＋嚴格禁忌），表裡多出的 key 是死查詢詞或打錯字。
 func TestCuisineSearchQueriesKeysAreWebOptions(t *testing.T) {
 	web := append(webOptionKeys(t, "CUISINE_OPTIONS"), webOptionKeys(t, "DIETARY_OPTIONS")...)
-	for key := range CuisineSearchQueries {
+	for key := range weights.CuisineSearchQueries {
 		if !containsOption(web, key) {
 			t.Errorf("CuisineSearchQueries 的 %q 不在 labels.ts 的 CUISINE_OPTIONS／DIETARY_OPTIONS——"+
 				"沒有成員選得到：補 labels.ts 選項，或從 weights.go 刪掉", key)
@@ -132,7 +134,7 @@ func TestDietaryRequiredTagsCoverage(t *testing.T) {
 	google, mock := googleProducibleTags(), mockProducibleTags()
 	googleGap := []string{}
 	for _, key := range webOptionKeys(t, "DIETARY_OPTIONS") {
-		req, strict := DietaryRequires[key]
+		req, strict := weights.DietaryRequires[key]
 		if !strict {
 			t.Errorf("DIETARY_OPTIONS 的 %q 沒有正向 DietaryRequires 證據", key)
 			continue
@@ -179,7 +181,7 @@ var observedGoogleTypes = []string{
 }
 
 // 打標是 fail-open：沒列進 googleTypeTags 的 type 靜默產出 0 個 tag，沒有任何訊號會叫。
-// 這道測試把它變成 fail-closed——比照 gIsMealPrimaryType 對 meal gate 的紀律
+// 這道測試把它變成 fail-closed——比照 IsMealPrimaryType 對 meal gate 的紀律
 // （places_google.go:96）。不對映是合法選擇，但必須是寫下理由的選擇。
 func TestObservedGoogleTypesAreMappedOrDeliberatelyUnmapped(t *testing.T) {
 	for _, gt := range observedGoogleTypes {
@@ -207,7 +209,7 @@ func knownTagVocabulary(t *testing.T) map[string]bool {
 	for _, key := range webOptionKeys(t, "CUISINE_OPTIONS") {
 		known[key] = true
 	}
-	for _, req := range DietaryRequires {
+	for _, req := range weights.DietaryRequires {
 		known[req] = true
 	}
 	return known

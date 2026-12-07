@@ -16,19 +16,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/engine"
+	"server/internal/places"
+	"server/internal/weights"
 )
 
 func newTestApp(t *testing.T, pool *pgxpool.Pool) http.Handler {
 	t.Helper()
-	return newTestAppWithProvider(t, pool, NewMockProvider())
+	return newTestAppWithProvider(t, pool, places.NewMockProvider())
 }
 
-func newTestAppWithProvider(t *testing.T, pool *pgxpool.Pool, places PlacesProvider) http.Handler {
+func newTestAppWithProvider(t *testing.T, pool *pgxpool.Pool, places places.PlacesProvider) http.Handler {
 	t.Helper()
 	return newTestAppWithWeather(t, pool, places, failingWeather{})
 }
 
-func newTestAppWithWeather(t *testing.T, pool *pgxpool.Pool, places PlacesProvider, weather WeatherProvider) http.Handler {
+func newTestAppWithWeather(t *testing.T, pool *pgxpool.Pool, places places.PlacesProvider, weather WeatherProvider) http.Handler {
 	t.Helper()
 	t.Setenv("SUPABASE_JWT_SECRET", "test-secret-test-secret-test-secret!")
 	t.Setenv("SUPABASE_JWKS_URL", "") // 外部環境設了就會誤走 JWKS 路徑，HS256 測試必失敗
@@ -44,31 +48,31 @@ type failingProvider struct{}
 // "mock" 維持既有語意：非 google 出身 → fallback 不過濾 mock 快取。
 func (failingProvider) Source() string { return "mock" }
 
-func (failingProvider) SearchNearby(context.Context, float64, float64, int, []string) (PlacesSearchResult, error) {
-	return PlacesSearchResult{}, fmt.Errorf("simulated outage")
+func (failingProvider) SearchNearby(context.Context, float64, float64, int, []string) (places.PlacesSearchResult, error) {
+	return places.PlacesSearchResult{}, fmt.Errorf("simulated outage")
 }
 
 type failingWeather struct{}
 
-func (failingWeather) Current(context.Context, float64, float64, time.Time) (Weather, error) {
-	return Weather{}, errors.New("weather down")
+func (failingWeather) Current(context.Context, float64, float64, time.Time) (engine.Weather, error) {
+	return engine.Weather{}, errors.New("weather down")
 }
-func (failingWeather) CurrentCached(float64, float64, time.Time) (Weather, bool) {
-	return Weather{}, false
+func (failingWeather) CurrentCached(float64, float64, time.Time) (engine.Weather, bool) {
+	return engine.Weather{}, false
 }
 
 type countingWeatherProvider struct {
 	currentCalls atomic.Int32
 	cachedCalls  atomic.Int32
-	weather      Weather
+	weather      engine.Weather
 }
 
-func (p *countingWeatherProvider) Current(context.Context, float64, float64, time.Time) (Weather, error) {
+func (p *countingWeatherProvider) Current(context.Context, float64, float64, time.Time) (engine.Weather, error) {
 	p.currentCalls.Add(1)
 	return p.weather, nil
 }
 
-func (p *countingWeatherProvider) CurrentCached(float64, float64, time.Time) (Weather, bool) {
+func (p *countingWeatherProvider) CurrentCached(float64, float64, time.Time) (engine.Weather, bool) {
 	p.cachedCalls.Add(1)
 	return p.weather, true
 }
@@ -124,21 +128,21 @@ func seedVotingRoomCandidate(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 }
 
-type fixedProvider []Restaurant
+type fixedProvider []places.Restaurant
 
 func (fixedProvider) Source() string { return "mock" }
 
-func (p fixedProvider) SearchNearby(context.Context, float64, float64, int, []string) (PlacesSearchResult, error) {
-	return PlacesSearchResult{Restaurants: p}, nil
+func (p fixedProvider) SearchNearby(context.Context, float64, float64, int, []string) (places.PlacesSearchResult, error) {
+	return places.PlacesSearchResult{Restaurants: p}, nil
 }
 
 type resultProvider struct {
-	result PlacesSearchResult
+	result places.PlacesSearchResult
 }
 
 func (resultProvider) Source() string { return "google" }
 
-func (p resultProvider) SearchNearby(context.Context, float64, float64, int, []string) (PlacesSearchResult, error) {
+func (p resultProvider) SearchNearby(context.Context, float64, float64, int, []string) (places.PlacesSearchResult, error) {
 	return p.result, nil
 }
 
@@ -146,14 +150,14 @@ type conditionUpdateProvider struct {
 	pool        *pgxpool.Pool
 	roomID      string
 	userID      string
-	restaurants []Restaurant
+	restaurants []places.Restaurant
 }
 
 type cuisineUpdateProvider struct {
 	pool          *pgxpool.Pool
 	roomID        string
 	userID        string
-	restaurants   []Restaurant
+	restaurants   []places.Restaurant
 	addVegetarian bool
 	// removeVegetarian：檢索期間取消嚴格禁忌。envelope 變成超集，不該回 409。
 	removeVegetarian bool
@@ -161,7 +165,7 @@ type cuisineUpdateProvider struct {
 
 func (cuisineUpdateProvider) Source() string { return "mock" }
 
-func (p cuisineUpdateProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (PlacesSearchResult, error) {
+func (p cuisineUpdateProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (places.PlacesSearchResult, error) {
 	column := "cuisines"
 	value := `["korean"]`
 	if p.addVegetarian {
@@ -174,36 +178,36 @@ func (p cuisineUpdateProvider) SearchNearby(ctx context.Context, _ float64, _ fl
 	}
 	if _, err := p.pool.Exec(ctx, `update room_members set `+column+` = $3
 		where room_id = $1 and user_id = $2`, p.roomID, p.userID, value); err != nil {
-		return PlacesSearchResult{}, err
+		return places.PlacesSearchResult{}, err
 	}
-	return PlacesSearchResult{Restaurants: append([]Restaurant(nil), p.restaurants...)}, nil
+	return places.PlacesSearchResult{Restaurants: append([]places.Restaurant(nil), p.restaurants...)}, nil
 }
 
 func (conditionUpdateProvider) Source() string { return "mock" }
 
-func (p conditionUpdateProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (PlacesSearchResult, error) {
+func (p conditionUpdateProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (places.PlacesSearchResult, error) {
 	if _, err := p.pool.Exec(ctx, `update room_members set budget_max = 100, max_distance_m = 300
 		where room_id = $1 and user_id = $2`, p.roomID, p.userID); err != nil {
-		return PlacesSearchResult{}, err
+		return places.PlacesSearchResult{}, err
 	}
-	return PlacesSearchResult{Restaurants: append([]Restaurant(nil), p.restaurants...)}, nil
+	return places.PlacesSearchResult{Restaurants: append([]places.Restaurant(nil), p.restaurants...)}, nil
 }
 
 type radiusGrowthProvider struct {
 	pool        *pgxpool.Pool
 	roomID      string
 	userID      string
-	restaurants []Restaurant
+	restaurants []places.Restaurant
 }
 
 func (radiusGrowthProvider) Source() string { return "mock" }
 
-func (p radiusGrowthProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (PlacesSearchResult, error) {
+func (p radiusGrowthProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (places.PlacesSearchResult, error) {
 	if _, err := p.pool.Exec(ctx, `update room_members set max_distance_m = 2000
 		where room_id = $1 and user_id = $2`, p.roomID, p.userID); err != nil {
-		return PlacesSearchResult{}, err
+		return places.PlacesSearchResult{}, err
 	}
-	return PlacesSearchResult{Restaurants: append([]Restaurant(nil), p.restaurants...)}, nil
+	return places.PlacesSearchResult{Restaurants: append([]places.Restaurant(nil), p.restaurants...)}, nil
 }
 
 // 重現「搜尋期間有新成員加入 → 全員平均 max_distance_m 被推大」的競態：副作用先加入一位
@@ -219,53 +223,53 @@ type memberJoinProvider struct {
 
 func (memberJoinProvider) Source() string { return "mock" }
 
-func (p memberJoinProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (PlacesSearchResult, error) {
+func (p memberJoinProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (places.PlacesSearchResult, error) {
 	if _, err := p.pool.Exec(ctx, `insert into public.room_members
 		(room_id, user_id, budget_max, cuisines, dietary, max_distance_m, transport)
 		values ($1, $2, 500, '[]', '[]', $3, 'walking')
 		on conflict (room_id, user_id) do update set max_distance_m = $3`,
 		p.roomID, p.userID, p.distanceM); err != nil {
-		return PlacesSearchResult{}, err
+		return places.PlacesSearchResult{}, err
 	}
 	if p.fail {
-		return PlacesSearchResult{}, fmt.Errorf("simulated outage")
+		return places.PlacesSearchResult{}, fmt.Errorf("simulated outage")
 	}
-	return PlacesSearchResult{}, nil
+	return places.PlacesSearchResult{}, nil
 }
 
 type blockingProvider struct {
 	calls        atomic.Int32
 	firstStarted chan struct{}
 	releaseFirst chan struct{}
-	restaurants  []Restaurant
+	restaurants  []places.Restaurant
 }
 
 type countingSearchProvider struct {
 	calls        atomic.Int32
-	restaurants  []Restaurant
+	restaurants  []places.Restaurant
 	beforeReturn func(context.Context) error
 }
 
 func (*countingSearchProvider) Source() string { return "mock" }
 
-func (p *countingSearchProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (PlacesSearchResult, error) {
+func (p *countingSearchProvider) SearchNearby(ctx context.Context, _ float64, _ float64, _ int, _ []string) (places.PlacesSearchResult, error) {
 	p.calls.Add(1)
 	if p.beforeReturn != nil {
 		if err := p.beforeReturn(ctx); err != nil {
-			return PlacesSearchResult{}, err
+			return places.PlacesSearchResult{}, err
 		}
 	}
-	return PlacesSearchResult{Restaurants: append([]Restaurant(nil), p.restaurants...)}, nil
+	return places.PlacesSearchResult{Restaurants: append([]places.Restaurant(nil), p.restaurants...)}, nil
 }
 
 func (*blockingProvider) Source() string { return "mock" }
 
-func (p *blockingProvider) SearchNearby(context.Context, float64, float64, int, []string) (PlacesSearchResult, error) {
+func (p *blockingProvider) SearchNearby(context.Context, float64, float64, int, []string) (places.PlacesSearchResult, error) {
 	if p.calls.Add(1) == 1 {
 		close(p.firstStarted)
 		<-p.releaseFirst
 	}
-	return PlacesSearchResult{Restaurants: append([]Restaurant(nil), p.restaurants...)}, nil
+	return places.PlacesSearchResult{Restaurants: append([]places.Restaurant(nil), p.restaurants...)}, nil
 }
 
 func TestSearchReadyInvariant(t *testing.T) {
@@ -339,7 +343,7 @@ func TestSearchReadyInvariant(t *testing.T) {
 			placeID := fmt.Sprintf("ready-table-%d", i)
 			seed(t, hostID, roomID, guestID, tc.guestReady)
 			t.Cleanup(func() { pool.Exec(context.Background(), `delete from public.restaurants where place_id=$1`, placeID) })
-			places := &countingSearchProvider{restaurants: []Restaurant{{PlaceID: placeID, Name: "Ready invariant restaurant", PrimaryType: "restaurant", PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440})}}}
+			places := &countingSearchProvider{restaurants: []places.Restaurant{{PlaceID: placeID, Name: "Ready invariant restaurant", PrimaryType: "restaurant", PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440})}}}
 			if tc.changeReady {
 				places.beforeReturn = func(ctx context.Context) error {
 					_, err := pool.Exec(ctx, `update public.room_members set ready=false where room_id=$1 and user_id=$2`, roomID, guestID)
@@ -402,25 +406,25 @@ func TestQueryMatchesSurviveRescoreRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	restaurants := []Restaurant{
+	restaurants := []places.Restaurant{
 		{
 			PlaceID: placeID, Name: "查詢命中拉麵", PrimaryType: "restaurant",
 			CuisineTags: []string{}, QueryMatches: []string{"ramen"}, PriceLevel: 1,
-			Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}), TimeZone: "Asia/Tokyo",
+			Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}), TimeZone: "Asia/Tokyo",
 		},
 		{
 			PlaceID: excludedPlaceID, Name: "被排除的查詢命中火鍋", PrimaryType: "restaurant",
 			CuisineTags: []string{}, QueryMatches: []string{"hotpot"}, PriceLevel: 1,
-			Lat: 25.0478, Lng: 121.5171, Hours: daily([2]int{0, 1440}),
+			Lat: 25.0478, Lng: 121.5171, Hours: places.Daily([2]int{0, 1440}),
 		},
 	}
 	restaurants, err = UpsertRestaurants(ctx, tx, restaurants, "google")
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := EngineResult{
-		Kept:     []Candidate{{Restaurant: restaurants[0], Probability: 1}},
-		Excluded: []Excluded{{Restaurant: restaurants[1], Kinds: []string{"cuisine"}, Reason: "不符成員菜系偏好"}},
+	result := engine.EngineResult{
+		Kept:     []engine.Candidate{{Restaurant: restaurants[0], Probability: 1}},
+		Excluded: []engine.Excluded{{Restaurant: restaurants[1], Kinds: []string{"cuisine"}, Reason: "不符成員菜系偏好"}},
 	}
 	if err := ReplaceCandidates(ctx, tx, roomID, result, map[string]bool{}); err != nil {
 		t.Fatal(err)
@@ -429,7 +433,7 @@ func TestQueryMatchesSurviveRescoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadedByPlaceID := make(map[string]Restaurant, len(loaded))
+	loadedByPlaceID := make(map[string]places.Restaurant, len(loaded))
 	for _, restaurant := range loaded {
 		loadedByPlaceID[restaurant.PlaceID] = restaurant
 	}
@@ -453,9 +457,9 @@ func TestQueryMatchesSurviveRescoreRoundTrip(t *testing.T) {
 	if err := tx.QueryRow(ctx, `select delete_version from rooms where id = $1`, roomID).Scan(&deleteVersion); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceCandidates(ctx, tx, roomID, EngineResult{
-		Kept:     []Candidate{{Restaurant: loadedByPlaceID[placeID], Probability: 1}},
-		Excluded: []Excluded{{Restaurant: loadedByPlaceID[excludedPlaceID], Kinds: []string{"cuisine"}, Reason: "不符成員菜系偏好"}},
+	if err := ReplaceCandidates(ctx, tx, roomID, engine.EngineResult{
+		Kept:     []engine.Candidate{{Restaurant: loadedByPlaceID[placeID], Probability: 1}},
+		Excluded: []engine.Excluded{{Restaurant: loadedByPlaceID[excludedPlaceID], Kinds: []string{"cuisine"}, Reason: "不符成員菜系偏好"}},
 	}, counted); err != nil {
 		t.Fatal(err)
 	}
@@ -517,10 +521,10 @@ func TestSearchTaiwaneseQueryMatchPersistsWithoutCanonicalTag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider := resultProvider{result: PlacesSearchResult{Restaurants: []Restaurant{{
+	provider := resultProvider{result: places.PlacesSearchResult{Restaurants: []places.Restaurant{{
 		PlaceID: placeID, Name: "台式麵店", PrimaryType: "noodle_shop", CuisineTags: []string{},
 		QueryMatches: []string{"taiwanese"}, PriceLevel: 1, Lat: 25.0478, Lng: 121.5170,
-		Hours: daily([2]int{0, 1440}),
+		Hours: places.Daily([2]int{0, 1440}),
 	}}}}
 	r := httptest.NewRequest("POST", "/api/rooms/"+roomID+"/search", nil)
 	r.Header.Set("Authorization", "Bearer "+signHS256(t, "test-secret-test-secret-test-secret!", hostID))
@@ -578,18 +582,18 @@ func TestSearchAccessibilityModeExcludesOnlyExplicitFalse(t *testing.T) {
 	}
 
 	entrances := []*bool{new(true), new(false), nil}
-	var rs []Restaurant
+	var rs []places.Restaurant
 	for i, placeID := range placeIDs {
-		rs = append(rs, Restaurant{
+		rs = append(rs, places.Restaurant{
 			PlaceID: placeID, Name: placeID, PrimaryType: "restaurant", CuisineTags: []string{},
 			PriceLevel: 1, Lat: 25.0478, Lng: 121.5170 + float64(i)*0.0001,
-			Hours: daily([2]int{0, 1440}), WheelchairEntrance: entrances[i],
+			Hours: places.Daily([2]int{0, 1440}), WheelchairEntrance: entrances[i],
 		})
 	}
 	r := httptest.NewRequest("POST", "/api/rooms/"+roomID+"/search", nil)
 	r.Header.Set("Authorization", "Bearer "+signHS256(t, "test-secret-test-secret-test-secret!", hostID))
 	w := httptest.NewRecorder()
-	newTestAppWithProvider(t, pool, resultProvider{result: PlacesSearchResult{Restaurants: rs}}).ServeHTTP(w, r)
+	newTestAppWithProvider(t, pool, resultProvider{result: places.PlacesSearchResult{Restaurants: rs}}).ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("search: want 200 got %d body %s", w.Code, w.Body.String())
 	}
@@ -656,10 +660,10 @@ func TestSearchRequiresAuth(t *testing.T) {
 // 獨自決定全房的搜尋圈，其他人的設定完全不算數。整數除法的截斷是刻意行為，用 .33/.67
 // 兩種餘數釘住——哪天有人改成四捨五入，.67 那條就會紅。
 func TestAverageMemberRadius(t *testing.T) {
-	membersWithRadii := func(radii []int) []Member {
-		members := make([]Member, len(radii))
+	membersWithRadii := func(radii []int) []engine.Member {
+		members := make([]engine.Member, len(radii))
 		for i, r := range radii {
-			members[i] = Member{MaxDistanceM: r}
+			members[i] = engine.Member{MaxDistanceM: r}
 		}
 		return members
 	}
@@ -714,17 +718,17 @@ func TestSearchReloadsMemberConditionsAfterProviderCall(t *testing.T) {
 
 	const farName = "超出更新後距離"
 	farLat, farLng := 25.0568, 121.5170
-	if distance := Haversine(25.0478, 121.5170, farLat, farLng); distance <= 300 || distance > 2000 {
+	if distance := places.Haversine(25.0478, 121.5170, farLat, farLng); distance <= 300 || distance > 2000 {
 		t.Fatalf("far restaurant distance %.1fm must be inside old 2000m and outside new 300m radius", distance)
 	}
-	provider := conditionUpdateProvider{pool: pool, roomID: roomID, userID: hostID, restaurants: []Restaurant{
+	provider := conditionUpdateProvider{pool: pool, roomID: roomID, userID: hostID, restaurants: []places.Restaurant{
 		{
 			PlaceID: placeID, Name: "超出更新後預算", PriceLevel: 2,
-			Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
+			Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}),
 		},
 		{
 			PlaceID: farPlaceID, Name: farName, PriceLevel: 2,
-			Lat: farLat, Lng: farLng, Hours: daily([2]int{0, 1440}),
+			Lat: farLat, Lng: farLng, Hours: places.Daily([2]int{0, 1440}),
 		},
 	}}
 	h := newTestAppWithProvider(t, pool, provider)
@@ -777,9 +781,9 @@ func TestSearchCuisineUnionDriftOnlyBouncesWithFilterEnabled(t *testing.T) {
 		pool.Exec(ctx, `delete from public.restaurants where place_id = $1`, placeID)
 	})
 
-	restaurants := []Restaurant{{
+	restaurants := []places.Restaurant{{
 		PlaceID: placeID, Name: "韓式測試餐廳", PrimaryType: "restaurant", CuisineTags: []string{"korean"},
-		PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
+		PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}),
 	}}
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
 
@@ -873,9 +877,9 @@ func TestSearchBouncesWhenRadiusGrowsDuringProviderCall(t *testing.T) {
 		pool.Exec(ctx, `delete from public.restaurants where place_id = $1`, placeID)
 	})
 
-	provider := radiusGrowthProvider{pool: pool, roomID: roomID, userID: hostID, restaurants: []Restaurant{{
+	provider := radiusGrowthProvider{pool: pool, roomID: roomID, userID: hostID, restaurants: []places.Restaurant{{
 		PlaceID: placeID, Name: "搜尋半徑擴大測試餐廳", PriceLevel: 1,
-		Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
+		Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}),
 	}}}
 	h := newTestAppWithProvider(t, pool, provider)
 	w := postTestRequest(h, signHS256(t, "test-secret-test-secret-test-secret!", hostID), "/api/rooms/"+roomID+"/search", "")
@@ -985,9 +989,9 @@ func TestSearchSingleFlightPerRoom(t *testing.T) {
 	provider := &blockingProvider{
 		firstStarted: make(chan struct{}),
 		releaseFirst: make(chan struct{}),
-		restaurants: []Restaurant{{
+		restaurants: []places.Restaurant{{
 			PlaceID: placeID, Name: "單航班餐廳", PriceLevel: 1,
-			Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
+			Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}),
 		}},
 	}
 	releaseFirst := func() {
@@ -1089,9 +1093,9 @@ func TestSearchAndDrawHappyPathExposureBaseline(t *testing.T) {
 	}
 	var sr struct {
 		Kept []struct {
-			RestaurantID string       `json:"restaurant_id"`
-			Probability  float64      `json:"probability"`
-			Trace        []TraceEntry `json:"trace"`
+			RestaurantID string              `json:"restaurant_id"`
+			Probability  float64             `json:"probability"`
+			Trace        []engine.TraceEntry `json:"trace"`
 		} `json:"kept"`
 	}
 	if err := json.Unmarshal(w1.Body.Bytes(), &sr); err != nil || len(sr.Kept) < 2 {
@@ -1130,14 +1134,14 @@ func TestSearchAndDrawHappyPathExposureBaseline(t *testing.T) {
 	}
 	var vr struct {
 		Kept []struct {
-			RestaurantID string       `json:"restaurant_id"`
-			Trace        []TraceEntry `json:"trace"`
+			RestaurantID string              `json:"restaurant_id"`
+			Trace        []engine.TraceEntry `json:"trace"`
 		} `json:"kept"`
 	}
 	if err := json.Unmarshal(voteW.Body.Bytes(), &vr); err != nil {
 		t.Fatalf("vote 回應無法解析：%v %s", err, voteW.Body.String())
 	}
-	var newStoreTrace TraceEntry
+	var newStoreTrace engine.TraceEntry
 	foundNewStoreTrace := false
 	for _, candidate := range vr.Kept {
 		if candidate.RestaurantID != newID {
@@ -1249,8 +1253,8 @@ func TestVotePreservesExcludedAtSearchExposureBaseline(t *testing.T) {
 	}
 	var response struct {
 		Kept []struct {
-			RestaurantID string       `json:"restaurant_id"`
-			Trace        []TraceEntry `json:"trace"`
+			RestaurantID string              `json:"restaurant_id"`
+			Trace        []engine.TraceEntry `json:"trace"`
 		} `json:"kept"`
 	}
 	if err := json.Unmarshal(second.Body.Bytes(), &response); err != nil {
@@ -1284,16 +1288,16 @@ func TestVotePreservesExcludedAtSearchExposureBaseline(t *testing.T) {
 }
 
 func TestRateLimit429(t *testing.T) {
-	h := rateLimit(newLimiterStore(RateLimitPerSec, RateLimitBurst),
+	h := rateLimit(newLimiterStore(weights.RateLimitPerSec, weights.RateLimitBurst),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
 	last := 0
-	for i := 0; i < RateLimitBurst+1; i++ {
+	for i := 0; i < weights.RateLimitBurst+1; i++ {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/x", nil))
 		last = w.Code
 	}
 	if last != http.StatusTooManyRequests {
-		t.Fatalf("第 %d 個連發請求應 429，got %d", RateLimitBurst+1, last)
+		t.Fatalf("第 %d 個連發請求應 429，got %d", weights.RateLimitBurst+1, last)
 	}
 }
 
@@ -1343,9 +1347,9 @@ func TestSearchEdgeCases(t *testing.T) {
 			})
 
 			persistedPlaceID := "mock-cache-persistence-422"
-			strictRestaurant := Restaurant{
+			strictRestaurant := places.Restaurant{
 				PlaceID: persistedPlaceID, Name: "零候選快取測試", PrimaryType: "restaurant", PriceLevel: 4,
-				Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440}),
+				Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440}),
 			}
 			if _, err := pool.Exec(ctx, `delete from public.exposure_stats
 		where restaurant_id in (select id from public.restaurants where place_id = $1)`, persistedPlaceID); err != nil {
@@ -1526,13 +1530,13 @@ func TestSearchRejectedAndClosedPlacesTombstoneCache(t *testing.T) {
 		Scan(&rejectedRestaurantID); err != nil {
 		t.Fatal(err)
 	}
-	open := Restaurant{
+	open := places.Restaurant{
 		PlaceID: openPlaceID, Name: "仍營業餐廳", PrimaryType: "restaurant", PriceLevel: 1,
-		Lat: 24.1988, Lng: 121.6543, Hours: daily([2]int{0, 1440}),
+		Lat: 24.1988, Lng: 121.6543, Hours: places.Daily([2]int{0, 1440}),
 	}
-	closed := Restaurant{
+	closed := places.Restaurant{
 		PlaceID: closedPlaceID, Name: "已歇業快取餐廳", PrimaryType: "restaurant", PriceLevel: 1,
-		Lat: 24.1988, Lng: 121.6543, Hours: daily([2]int{0, 1440}), Closed: true,
+		Lat: 24.1988, Lng: 121.6543, Hours: places.Daily([2]int{0, 1440}), Closed: true,
 	}
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
 	doSearch := func(h http.Handler, roomID string) *httptest.ResponseRecorder {
@@ -1564,8 +1568,8 @@ func TestSearchRejectedAndClosedPlacesTombstoneCache(t *testing.T) {
 		}
 	}
 
-	provider := resultProvider{result: PlacesSearchResult{
-		Restaurants:      []Restaurant{closed, open},
+	provider := resultProvider{result: places.PlacesSearchResult{
+		Restaurants:      []places.Restaurant{closed, open},
 		RejectedPlaceIDs: []string{rejectedPlaceID},
 	}}
 	assertStaleAbsent(doSearch(newTestAppWithProvider(t, pool, provider), freshRoomID), false)
@@ -1613,9 +1617,9 @@ func TestSearchDiscardedClosedPlaceTombstonesCache(t *testing.T) {
 		pool.Exec(ctx, `delete from auth.users where id = $1`, hostID)
 	})
 
-	discarded := []Restaurant{{
+	discarded := []places.Restaurant{{
 		PlaceID: discardedPlaceID, Name: "連鎖去重落選歇業分店", PrimaryType: "restaurant", PriceLevel: 1,
-		Lat: 24.1988, Lng: 121.6543, Hours: daily([2]int{0, 1440}),
+		Lat: 24.1988, Lng: 121.6543, Hours: places.Daily([2]int{0, 1440}),
 	}}
 	txCache, err := pool.Begin(ctx)
 	if err != nil {
@@ -1629,10 +1633,10 @@ func TestSearchDiscardedClosedPlaceTombstonesCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	provider := resultProvider{result: PlacesSearchResult{
-		Restaurants: []Restaurant{{
+	provider := resultProvider{result: places.PlacesSearchResult{
+		Restaurants: []places.Restaurant{{
 			PlaceID: openPlaceID, Name: "仍營業餐廳", PrimaryType: "restaurant", PriceLevel: 1,
-			Lat: 24.1988, Lng: 121.6543, Hours: daily([2]int{0, 1440}),
+			Lat: 24.1988, Lng: 121.6543, Hours: places.Daily([2]int{0, 1440}),
 		}},
 		DiscardedClosedPlaceIDs: []string{discardedPlaceID},
 	}}
@@ -1702,16 +1706,16 @@ func TestSearchFallbackAllExcludedIncludesDegraded(t *testing.T) {
 func TestSearchUnfulfilledDietaryTermsInBoth422Paths(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		result    PlacesSearchResult
+		result    places.PlacesSearchResult
 		wantKind  string
 		wantTerms []string
 	}{
-		{"all excluded", PlacesSearchResult{Restaurants: []Restaurant{{
+		{"all excluded", places.PlacesSearchResult{Restaurants: []places.Restaurant{{
 			PlaceID: "unfulfilled-dietary-excluded", Name: "全被預算排除", PrimaryType: "restaurant",
-			CuisineTags: []string{}, PriceLevel: 4, Lat: 23.9911, Lng: 121.6112, Hours: daily([2]int{0, 1440}), Rating: 4,
+			CuisineTags: []string{}, PriceLevel: 4, Lat: 23.9911, Lng: 121.6112, Hours: places.Daily([2]int{0, 1440}), Rating: 4,
 		}}, UnfulfilledTerms: []string{"dessert", "vegetarian"}}, "no_candidates", []string{"vegetarian"}},
-		{"no restaurants", PlacesSearchResult{UnfulfilledTerms: []string{"dessert", "vegetarian"}}, "no_restaurants_in_range", []string{"vegetarian"}},
-		{"no failed branches serializes empty array", PlacesSearchResult{}, "no_restaurants_in_range", []string{}},
+		{"no restaurants", places.PlacesSearchResult{UnfulfilledTerms: []string{"dessert", "vegetarian"}}, "no_restaurants_in_range", []string{"vegetarian"}},
+		{"no failed branches serializes empty array", places.PlacesSearchResult{}, "no_restaurants_in_range", []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -1903,7 +1907,7 @@ func TestGoogleSearchDoesNotFallbackToMockCache(t *testing.T) {
 		http.Error(w, "simulated Google outage", http.StatusInternalServerError)
 	}))
 	t.Cleanup(deadGoogle.Close)
-	h := newTestAppWithProvider(t, pool, NewGooglePlacesProvider("k", deadGoogle.URL))
+	h := newTestAppWithProvider(t, pool, places.NewGooglePlacesProvider("k", deadGoogle.URL))
 	w := postTestRequest(h, signHS256(t, "test-secret-test-secret-test-secret!", hostID), "/api/rooms/"+roomID+"/search", "")
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("Google fallback must refuse mock cache: want 502 got %d body %s", w.Code, w.Body.String())
@@ -2197,13 +2201,13 @@ func TestVotingFlow(t *testing.T) {
 			Kinds []string `json:"kinds"`
 		} `json:"excluded"`
 	}
-	if err := json.Unmarshal(wv.Body.Bytes(), &vetoResp); err != nil || vetoResp.VetoesRemaining != VetoQuota-1 {
-		t.Fatalf("第 1 個否決後 vetoes_remaining 應為 %d：%v %s", VetoQuota-1, err, wv.Body.String())
+	if err := json.Unmarshal(wv.Body.Bytes(), &vetoResp); err != nil || vetoResp.VetoesRemaining != weights.VetoQuota-1 {
+		t.Fatalf("第 1 個否決後 vetoes_remaining 應為 %d：%v %s", weights.VetoQuota-1, err, wv.Body.String())
 	}
 	// arch c3：否決產生的 excluded 要帶結構化 kinds（client 死路判定的 contract）
 	vetoKind := false
 	for _, e := range vetoResp.Excluded {
-		vetoKind = vetoKind || hasKind(e.Kinds, "veto")
+		vetoKind = vetoKind || engine.HasKind(e.Kinds, "veto")
 	}
 	if !vetoKind {
 		t.Fatalf("veto 後 excluded 應含 kinds=[veto]：%s", wv.Body.String())
@@ -2721,14 +2725,14 @@ func TestSearchExposureOrderingNewStoreBonus(t *testing.T) {
 
 	h := newTestApp(t, pool)
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
-	exposureTrace := func(roomID string) (TraceEntry, bool) {
+	exposureTrace := func(roomID string) (engine.TraceEntry, bool) {
 		w := postTestRequest(h, token, fmt.Sprintf("/api/rooms/%s/search", roomID), "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("search %s: want 200 got %d body %s", roomID, w.Code, w.Body.String())
 		}
 		var sr struct {
 			Kept []struct {
-				Trace []TraceEntry `json:"trace"`
+				Trace []engine.TraceEntry `json:"trace"`
 			} `json:"kept"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &sr); err != nil || len(sr.Kept) == 0 {
@@ -2739,7 +2743,7 @@ func TestSearchExposureOrderingNewStoreBonus(t *testing.T) {
 				return e, true
 			}
 		}
-		return TraceEntry{}, false
+		return engine.TraceEntry{}, false
 	}
 
 	// 房 A 首搜：全場皆新 → 中性、無 exposure chip（D21）。
@@ -2777,7 +2781,7 @@ func TestSearchSurvivesWeatherOutage(t *testing.T) {
 		pool.Exec(ctx, `delete from public.exposure_stats where user_id = $1`, hostID)
 	})
 
-	h := newTestAppWithWeather(t, pool, NewMockProvider(), failingWeather{})
+	h := newTestAppWithWeather(t, pool, places.NewMockProvider(), failingWeather{})
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
 	w := postTestRequest(h, token, fmt.Sprintf("/api/rooms/%s/search", roomID), "")
 	if w.Code != http.StatusOK {
@@ -2785,7 +2789,7 @@ func TestSearchSurvivesWeatherOutage(t *testing.T) {
 	}
 	var sr struct {
 		Kept []struct {
-			Trace []TraceEntry `json:"trace"`
+			Trace []engine.TraceEntry `json:"trace"`
 		} `json:"kept"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &sr); err != nil || len(sr.Kept) == 0 {
@@ -2805,28 +2809,28 @@ type overlapWeather struct {
 	overlapped    atomic.Bool
 }
 
-func (p *overlapWeather) Current(ctx context.Context, _, _ float64, _ time.Time) (Weather, error) {
+func (p *overlapWeather) Current(ctx context.Context, _, _ float64, _ time.Time) (engine.Weather, error) {
 	select {
 	case <-p.placesStarted:
 		p.overlapped.Store(true)
-		return Weather{RainMM: 5}, nil
+		return engine.Weather{RainMM: 5}, nil
 	case <-time.After(3 * time.Second):
-		return Weather{}, errors.New("天氣請求在途期間 Places 一直沒有發出")
+		return engine.Weather{}, errors.New("天氣請求在途期間 Places 一直沒有發出")
 	case <-ctx.Done():
-		return Weather{}, ctx.Err()
+		return engine.Weather{}, ctx.Err()
 	}
 }
 
-func (*overlapWeather) CurrentCached(float64, float64, time.Time) (Weather, bool) {
-	return Weather{}, false
+func (*overlapWeather) CurrentCached(float64, float64, time.Time) (engine.Weather, bool) {
+	return engine.Weather{}, false
 }
 
 type startSignalProvider struct {
-	PlacesProvider
+	places.PlacesProvider
 	started chan struct{}
 }
 
-func (p startSignalProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (PlacesSearchResult, error) {
+func (p startSignalProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (places.PlacesSearchResult, error) {
 	close(p.started)
 	return p.PlacesProvider.SearchNearby(ctx, lat, lng, radiusM, cuisines)
 }
@@ -2857,7 +2861,7 @@ func TestSearchFetchesWeatherAlongsidePlaces(t *testing.T) {
 
 	started := make(chan struct{})
 	weather := &overlapWeather{placesStarted: started}
-	h := newTestAppWithWeather(t, pool, startSignalProvider{NewMockProvider(), started}, weather)
+	h := newTestAppWithWeather(t, pool, startSignalProvider{places.NewMockProvider(), started}, weather)
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
 	w := postTestRequest(h, token, fmt.Sprintf("/api/rooms/%s/search", roomID), "")
 	if w.Code != http.StatusOK {
@@ -2869,13 +2873,13 @@ func TestSearchFetchesWeatherAlongsidePlaces(t *testing.T) {
 	// 並行取回的 wx 要真的送進凍結評分：步行成員遇雨會留下 weather trace。
 	var sr struct {
 		Kept []struct {
-			Trace []TraceEntry `json:"trace"`
+			Trace []engine.TraceEntry `json:"trace"`
 		} `json:"kept"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &sr); err != nil || len(sr.Kept) == 0 {
 		t.Fatalf("kept 不可為空：%v %s", err, w.Body.String())
 	}
-	if !slices.ContainsFunc(sr.Kept[0].Trace, func(e TraceEntry) bool { return e.Factor == "weather" }) {
+	if !slices.ContainsFunc(sr.Kept[0].Trace, func(e engine.TraceEntry) bool { return e.Factor == "weather" }) {
 		t.Fatalf("並行取回的天氣沒有進入評分：%+v", sr.Kept[0].Trace)
 	}
 }
@@ -2892,8 +2896,8 @@ func TestVoteUsesCachedWeatherWithoutNetwork(t *testing.T) {
 	seedVotingRoomCandidate(t, ctx, pool, hostID, roomID, restaurantID,
 		"vote-weather@test.dev", "vote-weather-place")
 
-	weather := &countingWeatherProvider{weather: Weather{RainMM: 2}}
-	h := newTestAppWithWeather(t, pool, NewMockProvider(), weather)
+	weather := &countingWeatherProvider{weather: engine.Weather{RainMM: 2}}
+	h := newTestAppWithWeather(t, pool, places.NewMockProvider(), weather)
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
 	body := fmt.Sprintf(`{"restaurant_id":%q,"kind":"up","op":"cast"}`, restaurantID)
 	r := httptest.NewRequest("POST", "/api/rooms/"+roomID+"/vote", strings.NewReader(body))
@@ -2924,7 +2928,7 @@ func TestDrawSurvivesWeatherOutage(t *testing.T) {
 	seedVotingRoomCandidate(t, ctx, pool, hostID, roomID, restaurantID,
 		"draw-weather@test.dev", "draw-weather-place")
 
-	h := newTestAppWithWeather(t, pool, NewMockProvider(), failingWeather{})
+	h := newTestAppWithWeather(t, pool, places.NewMockProvider(), failingWeather{})
 	token := signHS256(t, "test-secret-test-secret-test-secret!", hostID)
 	w := postTestRequest(h, token, "/api/rooms/"+roomID+"/draw", "")
 	if w.Code != http.StatusOK {
@@ -2944,7 +2948,7 @@ func TestDrawSurvivesWeatherOutage(t *testing.T) {
 		if err := rows.Scan(&rawTrace); err != nil {
 			t.Fatal(err)
 		}
-		var trace []TraceEntry
+		var trace []engine.TraceEntry
 		if err := json.Unmarshal([]byte(rawTrace), &trace); err != nil {
 			t.Fatalf("kept candidate trace 無法解析：%v %s", err, rawTrace)
 		}
@@ -3002,13 +3006,13 @@ func TestSearchEvaluatesOpeningHoursAtMealTime(t *testing.T) {
 	// 夾在 [0,1440] 內避免跨日窗；窗最寬 3 小時，6 小時後的用餐時刻必定落在窗外
 	// （或已翻到隔天的 weekday，該日無時段亦視為未營業）。
 	window := [2]int{max(0, minuteOfDay(now)-60), min(1440, minuteOfDay(now)+120)}
-	closingBeforeMeal := Restaurant{
+	closingBeforeMeal := places.Restaurant{
 		PlaceID: closingPlace, Name: "用餐時刻已打烊", PrimaryType: "restaurant", PriceLevel: 1,
-		Lat: 25.0478, Lng: 121.5171, Hours: OpeningHours{weekdayKeys[now.Weekday()]: {window}},
+		Lat: 25.0478, Lng: 121.5171, Hours: places.OpeningHours{weekdayKeys[now.Weekday()]: {window}},
 	}
-	alwaysOpen := Restaurant{
+	alwaysOpen := places.Restaurant{
 		PlaceID: openPlace, Name: "全天營業對照組", PrimaryType: "restaurant", PriceLevel: 1,
-		Lat: 25.0478, Lng: 121.5172, Hours: daily([2]int{0, 1440}),
+		Lat: 25.0478, Lng: 121.5172, Hours: places.Daily([2]int{0, 1440}),
 	}
 	if !closingBeforeMeal.Hours.IsOpenAt(now) {
 		t.Fatalf("fixture 前提失效：目標店在請求當下必須營業，窗 %v", window)
@@ -3039,7 +3043,7 @@ func TestSearchEvaluatesOpeningHoursAtMealTime(t *testing.T) {
 			kinds = e.Kinds
 		}
 	}
-	if !hasKind(kinds, "closed") {
+	if !engine.HasKind(kinds, "closed") {
 		t.Fatalf("目標店必須以 closed 被排除（現在營業、meal_time 已打烊），got kinds %v body %s",
 			kinds, w.Body.String())
 	}

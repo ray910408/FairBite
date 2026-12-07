@@ -6,6 +6,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/engine"
+	"server/internal/places"
 )
 
 type drawVersionCommand struct {
@@ -58,8 +61,8 @@ func lockPendingRoom(r *http.Request, tx pgx.Tx, roomID string, version int64) (
 	return room, nil
 }
 
-func writePendingSnapshot(r *http.Request, tx pgx.Tx, room RoomRow, result EngineResult) (int64, string, error) {
-	winner, seed := Draw(result.Kept)
+func writePendingSnapshot(r *http.Request, tx pgx.Tx, room RoomRow, result engine.EngineResult) (int64, string, error) {
+	winner, seed := engine.Draw(result.Kept)
 	version := room.DrawVersion + 1
 	probs := map[string]float64{}
 	for _, c := range result.Kept {
@@ -186,7 +189,7 @@ func handleConfirmDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		jsonOK(w, map[string]any{"status": "lobby", "exhausted": true})
 		return
 	}
-	var winnerRest Restaurant
+	var winnerRest places.Restaurant
 	for _, c := range result.Kept {
 		if c.Restaurant.ID == winner {
 			winnerRest = c.Restaurant

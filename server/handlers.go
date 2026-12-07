@@ -16,9 +16,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/engine"
+	"server/internal/places"
+	"server/internal/weights"
 )
 
-func buildRoutes(v *Verifier, pool *pgxpool.Pool, places PlacesProvider, weather WeatherProvider, rl *limiterStore) http.Handler {
+func buildRoutes(v *Verifier, pool *pgxpool.Pool, places places.PlacesProvider, weather WeatherProvider, rl *limiterStore) http.Handler {
 	// single-flight 狀態綁在路由實例上，避免跨測試/跨實例透過 process 全域耦合
 	var searchInFlight sync.Map
 	mux := http.NewServeMux()
@@ -77,7 +81,7 @@ func buildRoutes(v *Verifier, pool *pgxpool.Pool, places PlacesProvider, weather
 }
 
 // loadWeather：天氣是加分資料，失敗不阻斷（比 Places 降級更輕：連橫幅都不用）
-func loadWeather(ctx context.Context, wp WeatherProvider, lat, lng float64, at time.Time) *Weather {
+func loadWeather(ctx context.Context, wp WeatherProvider, lat, lng float64, at time.Time) *engine.Weather {
 	w, err := wp.Current(ctx, lat, lng, at)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -95,7 +99,7 @@ func loadWeather(ctx context.Context, wp WeatherProvider, lat, lng float64, at t
 
 // loadWeatherCached：vote 熱路徑版——只讀快取、永不發網路（eng review D6）。
 // miss 就當無資料（中性）；快取由前一次 search/draw 的 blocking fetch 餵飽。
-func loadWeatherCached(wp WeatherProvider, lat, lng float64, at time.Time) *Weather {
+func loadWeatherCached(wp WeatherProvider, lat, lng float64, at time.Time) *engine.Weather {
 	if w, ok := wp.CurrentCached(lat, lng, at); ok {
 		return &w
 	}
@@ -386,7 +390,7 @@ func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 			jsonError(w, http.StatusUnprocessableEntity, "這家餐廳不在這場聚餐的候選名單中")
 		case errors.Is(err, ErrVetoQuotaExceeded):
 			jsonError(w, http.StatusConflict,
-				fmt.Sprintf("否決額度已用完（每人在同一場聚餐最多 %d 個）", VetoQuota))
+				fmt.Sprintf("否決額度已用完（每人在同一場聚餐最多 %d 個）", weights.VetoQuota))
 		default:
 			serverError(w, err, "資料庫錯誤，請稍後再試")
 		}
@@ -408,10 +412,10 @@ func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 }
 
 type keptJSON struct {
-	RestaurantID string       `json:"restaurant_id"`
-	Name         string       `json:"name"`
-	Probability  float64      `json:"probability"`
-	Trace        []TraceEntry `json:"trace"`
+	RestaurantID string              `json:"restaurant_id"`
+	Name         string              `json:"name"`
+	Probability  float64             `json:"probability"`
+	Trace        []engine.TraceEntry `json:"trace"`
 }
 
 type excludedJSON struct {
@@ -428,7 +432,7 @@ func nonNilKinds(kinds []string) []string {
 	return kinds
 }
 
-func resultJSON(result EngineResult) map[string]any {
+func resultJSON(result engine.EngineResult) map[string]any {
 	kept := []keptJSON{}
 	for _, c := range result.Kept {
 		kept = append(kept, keptJSON{c.Restaurant.ID, c.Name, c.Probability, c.Trace})
@@ -440,7 +444,7 @@ func resultJSON(result EngineResult) map[string]any {
 	return map[string]any{"kept": kept, "excluded": ex}
 }
 
-func restaurantIDs(rs []Restaurant) []string {
+func restaurantIDs(rs []places.Restaurant) []string {
 	ids := make([]string, len(rs))
 	for i, r := range rs {
 		ids[i] = r.ID
@@ -495,7 +499,7 @@ func handleDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 	// （持久化失敗時回 500 而非死路 409——寫入真的失敗了，500 才誠實。）
 	if len(result.Kept) == 0 {
 		for _, e := range result.Excluded {
-			if hasKind(e.Kinds, "veto") {
+			if engine.HasKind(e.Kinds, "veto") {
 				jsonError(w, http.StatusConflict, "候選已全數被否決，請成員收回否決後再抽選")
 				return
 			}
@@ -503,7 +507,7 @@ func handleDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 		jsonError(w, http.StatusConflict, "候選已全數失效（可能都打烊了），請發起新的聚餐重新搜尋")
 		return
 	}
-	winner, seed := Draw(result.Kept)
+	winner, seed := engine.Draw(result.Kept)
 	probs := map[string]float64{}
 	for _, c := range result.Kept {
 		probs[c.Restaurant.ID] = c.Probability

@@ -1,4 +1,4 @@
-package main
+package engine
 
 import (
 	"fmt"
@@ -7,9 +7,28 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"server/internal/places"
+	"server/internal/weights"
 )
 
-var lunchMonday = at(time.Monday, 12, 0) // 沿用 places_test.go 的 at()
+var lunchMonday = at(time.Monday, 12, 0)
+
+// at 與 appLocation 是跨套件引用不到的複本：at 同 internal/places/places_test.go 的 at()，
+// appLocation 同 main 的預設 APP_TZ（引擎測試不經過 main 的 dotenv 載入）。
+func at(weekday time.Weekday, hh, mm int) time.Time {
+	// 2026-08-02 是週日；加 weekday 天得到該星期各日
+	base := time.Date(2026, 8, 2, 0, 0, 0, 0, time.Local)
+	return base.AddDate(0, 0, int(weekday)).Add(time.Duration(hh)*time.Hour + time.Duration(mm)*time.Minute)
+}
+
+var appLocation = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Taipei")
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}()
 
 func member(over func(*Member)) Member {
 	m := Member{UserID: "u1", DisplayName: "小明", BudgetMax: 500,
@@ -20,9 +39,9 @@ func member(over func(*Member)) Member {
 	return m
 }
 
-func rest(over func(*Restaurant)) Restaurant {
-	r := Restaurant{PlaceID: "p1", Name: "測試餐廳", CuisineTags: []string{"japanese"},
-		PriceLevel: 1, Lat: 25.0480, Lng: 121.5172, Hours: daily([2]int{0, 1440})}
+func rest(over func(*places.Restaurant)) places.Restaurant {
+	r := places.Restaurant{PlaceID: "p1", Name: "測試餐廳", CuisineTags: []string{"japanese"},
+		PriceLevel: 1, Lat: 25.0480, Lng: 121.5172, Hours: places.Daily([2]int{0, 1440})}
 	if over != nil {
 		over(&r)
 	}
@@ -33,9 +52,9 @@ func rest(over func(*Restaurant)) Restaurant {
 // 同時命中的硬性條件照列在後，UI 才不會吃掉原本的排除理由
 func TestShortlistExcludedStaysOffTheWheel(t *testing.T) {
 	picked := rest(nil)
-	dropped := rest(func(r *Restaurant) { r.PlaceID = "p2"; r.PriceLevel = 4 })
-	clean := rest(func(r *Restaurant) { r.PlaceID = "p3" })
-	res := Evaluate(EngineInput{Restaurants: []Restaurant{picked, dropped, clean}, Members: []Member{member(nil)},
+	dropped := rest(func(r *places.Restaurant) { r.PlaceID = "p2"; r.PriceLevel = 4 })
+	clean := rest(func(r *places.Restaurant) { r.PlaceID = "p3" })
+	res := Evaluate(EngineInput{Restaurants: []places.Restaurant{picked, dropped, clean}, Members: []Member{member(nil)},
 		Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 		ShortlistExcluded: map[string]bool{"p2": true, "p3": true}})
 	if len(res.Kept) != 1 || res.Kept[0].PlaceID != "p1" || res.Kept[0].Probability != 1 {
@@ -56,28 +75,28 @@ func TestShortlistExcludedStaysOffTheWheel(t *testing.T) {
 func TestHardFilters(t *testing.T) {
 	cases := []struct {
 		name       string
-		r          Restaurant
+		r          places.Restaurant
 		ms         []Member
 		wantKind   string // "" = 應保留
 		wantReason string
 	}{
 		{"全部通過", rest(nil), []Member{member(nil)}, "", ""},
-		{"素食成員排除火鍋", rest(func(r *Restaurant) { r.CuisineTags = []string{"hotpot"} }),
+		{"素食成員排除火鍋", rest(func(r *places.Restaurant) { r.CuisineTags = []string{"hotpot"} }),
 			[]Member{member(func(m *Member) { m.Dietary = []string{"vegetarian"} })},
 			"dietary", "vegetarian"},
-		{"價位超過最低偏好", rest(func(r *Restaurant) { r.PriceLevel = 4 }),
+		{"價位超過最低偏好", rest(func(r *places.Restaurant) { r.PriceLevel = 4 }),
 			[]Member{member(nil), member(func(m *Member) { m.UserID = "u2"; m.BudgetMax = 200 })},
 			"budget", "高價"},
-		{"未設定預算的成員不放寬其他人的預算", rest(func(r *Restaurant) { r.PriceLevel = 4 }),
+		{"未設定預算的成員不放寬其他人的預算", rest(func(r *places.Restaurant) { r.PriceLevel = 4 }),
 			[]Member{member(func(m *Member) { m.BudgetMax = 50 }),
 				member(func(m *Member) { m.UserID = "u2"; m.DisplayName = "阿華"; m.BudgetMax = 200 })},
 			"budget", "阿華 的「平價」"},
-		{"未營業", rest(func(r *Restaurant) { r.Hours = daily([2]int{330, 660}) }),
+		{"未營業", rest(func(r *places.Restaurant) { r.Hours = places.Daily([2]int{330, 660}) }),
 			[]Member{member(nil)}, "closed", "未營業"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			res := Evaluate(EngineInput{Restaurants: []Restaurant{c.r}, Members: c.ms,
+			res := Evaluate(EngineInput{Restaurants: []places.Restaurant{c.r}, Members: c.ms,
 				Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170})
 			if c.wantKind == "" {
 				if len(res.Kept) != 1 {
@@ -89,7 +108,7 @@ func TestHardFilters(t *testing.T) {
 				t.Fatalf("應排除，got kept %+v", res.Kept)
 			}
 			e := res.Excluded[0]
-			if !hasKind(e.Kinds, c.wantKind) || !strings.Contains(e.Reason, c.wantReason) {
+			if !HasKind(e.Kinds, c.wantKind) || !strings.Contains(e.Reason, c.wantReason) {
 				t.Errorf("want kind=%s reason 含 %q，got %v %q", c.wantKind, c.wantReason, e.Kinds, e.Reason)
 			}
 		})
@@ -100,12 +119,12 @@ func TestBudgetMaxGooglePriceLevel(t *testing.T) {
 	for _, tc := range []struct {
 		budget, want int
 	}{
-		{50, PriceLevelUnknown},
+		{50, weights.PriceLevelUnknown},
 		{100, 1}, {200, 1}, {300, 2}, {400, 2},
 		{500, 3}, {800, 3}, {900, 4}, {1600, 4},
 	} {
 		t.Run(fmt.Sprintf("%d", tc.budget), func(t *testing.T) {
-			if got := BudgetMaxGooglePriceLevel(tc.budget); got != tc.want {
+			if got := weights.BudgetMaxGooglePriceLevel(tc.budget); got != tc.want {
 				t.Errorf("BudgetMaxGooglePriceLevel(%d) = %d, want %d", tc.budget, got, tc.want)
 			}
 		})
@@ -131,9 +150,9 @@ func TestBudgetGooglePriceLevelFilter(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := Evaluate(EngineInput{Restaurants: []Restaurant{rest(func(r *Restaurant) { r.PriceLevel = tc.priceLevel })}, Members: []Member{member(func(m *Member) { m.BudgetMax = tc.budget })}, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170})
+			res := Evaluate(EngineInput{Restaurants: []places.Restaurant{rest(func(r *places.Restaurant) { r.PriceLevel = tc.priceLevel })}, Members: []Member{member(func(m *Member) { m.BudgetMax = tc.budget })}, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170})
 			if tc.wantExcluded {
-				if len(res.Excluded) != 1 || len(res.Kept) != 0 || !hasKind(res.Excluded[0].Kinds, "budget") {
+				if len(res.Excluded) != 1 || len(res.Kept) != 0 || !HasKind(res.Excluded[0].Kinds, "budget") {
 					t.Fatalf("expected budget exclusion: %+v", res)
 				}
 				reason := res.Excluded[0].Reason
@@ -148,13 +167,13 @@ func TestBudgetGooglePriceLevelFilter(t *testing.T) {
 }
 
 func TestHardFilterCollectsAllReasons(t *testing.T) {
-	r := rest(func(r *Restaurant) {
+	r := rest(func(r *places.Restaurant) {
 		r.CuisineTags = []string{"steak"}
 		r.PriceLevel = 4
-		r.Hours = daily([2]int{330, 660}) // 午餐時間未營業
+		r.Hours = places.Daily([2]int{330, 660}) // 午餐時間未營業
 	})
 	ms := []Member{member(func(m *Member) { m.Dietary = []string{"vegetarian"}; m.BudgetMax = 200 })}
-	res := Evaluate(EngineInput{Restaurants: []Restaurant{r}, Members: ms,
+	res := Evaluate(EngineInput{Restaurants: []places.Restaurant{r}, Members: ms,
 		Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170})
 	e := res.Excluded[0]
 	if len(e.Kinds) != 3 {
@@ -166,16 +185,16 @@ func TestHardFilterCollectsAllReasons(t *testing.T) {
 }
 
 func TestUnknownPriceDoesNotBudgetExclude(t *testing.T) {
-	unknown := rest(func(r *Restaurant) {
+	unknown := rest(func(r *places.Restaurant) {
 		r.PlaceID = "unknown-price"
-		r.PriceLevel = PriceLevelUnknown
+		r.PriceLevel = weights.PriceLevelUnknown
 	})
-	expensive := rest(func(r *Restaurant) {
+	expensive := rest(func(r *places.Restaurant) {
 		r.PlaceID = "expensive-control"
 		r.PriceLevel = 4
 	})
 	res := Evaluate(EngineInput{
-		Restaurants: []Restaurant{unknown, expensive},
+		Restaurants: []places.Restaurant{unknown, expensive},
 		Members: []Member{member(func(m *Member) {
 			m.BudgetMax = 100
 		})},
@@ -190,25 +209,25 @@ func TestUnknownPriceDoesNotBudgetExclude(t *testing.T) {
 		}
 	}
 	if len(res.Excluded) != 1 || res.Excluded[0].PlaceID != expensive.PlaceID ||
-		!hasKind(res.Excluded[0].Kinds, "budget") {
+		!HasKind(res.Excluded[0].Kinds, "budget") {
 		t.Fatalf("price level 4 控制組應因預算排除，got %+v", res.Excluded)
 	}
 }
 
 func TestUnknownHoursNeverExcludeOrApplyClosingFactor(t *testing.T) {
-	unknown := rest(func(r *Restaurant) {
+	unknown := rest(func(r *places.Restaurant) {
 		r.PlaceID = "unknown-hours"
-		r.Hours = OpeningHours{}
+		r.Hours = places.OpeningHours{}
 	})
-	closed := rest(func(r *Restaurant) {
+	closed := rest(func(r *places.Restaurant) {
 		r.PlaceID = "closed-control"
-		r.Hours = daily([2]int{330, 660})
+		r.Hours = places.Daily([2]int{330, 660})
 	})
 	// 未知營業時間走同一個空值分支；保留週界午夜與平日中午，不展開 7×3 組合。
 	for _, now := range []time.Time{at(time.Sunday, 0, 0), lunchMonday, at(time.Saturday, 23, 59)} {
 		t.Run(now.Format("Mon-15:04"), func(t *testing.T) {
 			res := Evaluate(EngineInput{
-				Restaurants: []Restaurant{unknown, closed},
+				Restaurants: []places.Restaurant{unknown, closed},
 				Members:     []Member{member(nil)},
 				Now:         now, CenterLat: 25.0478, CenterLng: 121.5170,
 			})
@@ -221,7 +240,7 @@ func TestUnknownHoursNeverExcludeOrApplyClosingFactor(t *testing.T) {
 				}
 			}
 			if len(res.Excluded) != 1 || res.Excluded[0].PlaceID != closed.PlaceID ||
-				!hasKind(res.Excluded[0].Kinds, "closed") ||
+				!HasKind(res.Excluded[0].Kinds, "closed") ||
 				!strings.Contains(res.Excluded[0].Reason, "用餐時間未營業") {
 				t.Fatalf("已知未營業控制組應排除，got %+v", res.Excluded)
 			}
@@ -230,13 +249,13 @@ func TestUnknownHoursNeverExcludeOrApplyClosingFactor(t *testing.T) {
 }
 
 func TestScoringFactors(t *testing.T) {
-	rJP := rest(func(r *Restaurant) { r.PlaceID = "jp"; r.CuisineTags = []string{"japanese"} })
-	rKR := rest(func(r *Restaurant) { r.PlaceID = "kr"; r.CuisineTags = []string{"korean"} })
+	rJP := rest(func(r *places.Restaurant) { r.PlaceID = "jp"; r.CuisineTags = []string{"japanese"} })
+	rKR := rest(func(r *places.Restaurant) { r.PlaceID = "kr"; r.CuisineTags = []string{"korean"} })
 	ms := []Member{
 		member(nil), // 偏好 japanese
 		member(func(m *Member) { m.UserID = "u2"; m.Cuisines = []string{"japanese", "korean"} }),
 	}
-	res := Evaluate(EngineInput{Restaurants: []Restaurant{rJP, rKR}, Members: ms,
+	res := Evaluate(EngineInput{Restaurants: []places.Restaurant{rJP, rKR}, Members: ms,
 		Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170})
 	if len(res.Kept) != 2 {
 		t.Fatalf("應保留 2 家，got %d", len(res.Kept))
@@ -274,13 +293,13 @@ func TestDistFactor(t *testing.T) {
 		wantReasons   []string
 		checkOverhead bool
 	}{
-		{"near clamp", 121.5170, []Member{member(nil)}, DistMultBest, nil, false},
-		{"far clamp", 121.5430, []Member{member(nil)}, DistMultWorst, nil, false},
+		{"near clamp", 121.5170, []Member{member(nil)}, weights.DistMultBest, nil, false},
+		{"far clamp", 121.5430, []Member{member(nil)}, weights.DistMultWorst, nil, false},
 		{"slowest member", 121.5319, []Member{member(nil), member(func(m *Member) { m.UserID = "u2"; m.Transport = "transit" })}, 0, []string{"最慢", "步行"}, false},
 		{"transit overhead", 121.5319, []Member{member(func(m *Member) { m.Transport = "transit" })}, 0, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := rest(func(r *Restaurant) { r.Lat = 25.0478; r.Lng = tc.lng })
+			r := rest(func(r *places.Restaurant) { r.Lat = 25.0478; r.Lng = tc.lng })
 			entry := distFactor(r, EngineInput{Members: tc.members, CenterLat: 25.0478, CenterLng: 121.5170})
 			if tc.wantMult != 0 && entry.Mult != tc.wantMult {
 				t.Fatalf("mult = %v, want %v", entry.Mult, tc.wantMult)
@@ -300,11 +319,11 @@ func TestDistFactor(t *testing.T) {
 // 確認所有依賴圓心的計分、機率與 trace 輸出，都統一使用 snapCenter 對齊後的網格點，
 // 不會各自混用原始座標與網格點。
 func TestCenterDerivedPublicValuesShareSnappedCenter(t *testing.T) {
-	a := rest(func(r *Restaurant) { r.PlaceID = "a"; r.Lat = 25.0568 })
-	b := rest(func(r *Restaurant) { r.PlaceID = "b"; r.Lat = 25.0595 })
+	a := rest(func(r *places.Restaurant) { r.PlaceID = "a"; r.Lat = 25.0568 })
+	b := rest(func(r *places.Restaurant) { r.PlaceID = "b"; r.Lat = 25.0595 })
 	// 兩家除了位置以外完全相同（同 tags/價位/營業時間、無投票與曝光/近期資料）。
 	// 下雨讓 weather 那條通道也上場。
-	in := EngineInput{Restaurants: []Restaurant{a, b}, Members: []Member{member(nil)},
+	in := EngineInput{Restaurants: []places.Restaurant{a, b}, Members: []Member{member(nil)},
 		Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 		Weather: &Weather{RainMM: 2.0}}
 	res := Evaluate(in)
@@ -377,14 +396,14 @@ func TestSameCenterGridInputsIdentical(t *testing.T) {
 	// 兩者相距 300 公尺（幾乎是一整格寬）。
 	centerA := [2]float64{25.0457122, 121.5169180}
 	centerB := [2]float64{25.0477122, 121.5189180}
-	if d := Haversine(centerA[0], centerA[1], centerB[0], centerB[1]); d < 200 {
+	if d := places.Haversine(centerA[0], centerA[1], centerB[0], centerB[1]); d < 200 {
 		t.Fatalf("測試幾何無效：兩圓心只差 %.0f 公尺，量化與否分辨不出來", d)
 	}
 	// n1/n2 刻意選在到 A 與到 B 距離跨過 300 公尺邊界的位置，確認對齊的是圓心而非個別距離。
-	cands := []Restaurant{
-		rest(func(r *Restaurant) { r.PlaceID = "p1" }),
-		rest(func(r *Restaurant) { r.PlaceID = "n1"; r.Lat = 25.0530; r.Lng = 121.5200 }),
-		rest(func(r *Restaurant) { r.PlaceID = "n2"; r.Lat = 25.0560; r.Lng = 121.5150 }),
+	cands := []places.Restaurant{
+		rest(func(r *places.Restaurant) { r.PlaceID = "p1" }),
+		rest(func(r *places.Restaurant) { r.PlaceID = "n1"; r.Lat = 25.0530; r.Lng = 121.5200 }),
+		rest(func(r *places.Restaurant) { r.PlaceID = "n2"; r.Lat = 25.0560; r.Lng = 121.5150 }),
 	}
 	run := func(center [2]float64) map[string]Candidate {
 		res := Evaluate(EngineInput{Restaurants: cands, Members: []Member{member(nil)},
@@ -432,18 +451,18 @@ func TestSameCenterGridInputsIdentical(t *testing.T) {
 }
 
 func TestClosingSoonDemoted(t *testing.T) {
-	soon := rest(func(r *Restaurant) { r.PlaceID = "soon"; r.Hours = daily([2]int{0, 750}) }) // 12:30 打烊
-	late := rest(func(r *Restaurant) { r.PlaceID = "late"; r.Hours = daily([2]int{0, 1440}) })
-	res := Evaluate(EngineInput{Restaurants: []Restaurant{soon, late},
+	soon := rest(func(r *places.Restaurant) { r.PlaceID = "soon"; r.Hours = places.Daily([2]int{0, 750}) }) // 12:30 打烊
+	late := rest(func(r *places.Restaurant) { r.PlaceID = "late"; r.Hours = places.Daily([2]int{0, 1440}) })
+	res := Evaluate(EngineInput{Restaurants: []places.Restaurant{soon, late},
 		Members: []Member{member(nil)}, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170})
 	byID := map[string]Candidate{}
 	for _, c := range res.Kept {
 		byID[c.PlaceID] = c
 	}
-	want := byID["late"].Score * ClosingSoonMult
+	want := byID["late"].Score * weights.ClosingSoonMult
 	got := byID["soon"].Score
 	if got < want-0.0001 || got > want+0.0001 {
-		t.Errorf("即將打烊應 ×%.1f：got %f want %f", ClosingSoonMult, got, want)
+		t.Errorf("即將打烊應 ×%.1f：got %f want %f", weights.ClosingSoonMult, got, want)
 	}
 	if entry := closingFactor(soon, EngineInput{Now: lunchMonday}); entry.Reason != "12:30 打烊" {
 		t.Errorf("打烊理由應顯示絕對時刻，got %q", entry.Reason)
@@ -453,18 +472,18 @@ func TestClosingSoonDemoted(t *testing.T) {
 // 馬上出發：營業與快打烊看「現在 + 最慢成員交通時間」；有用餐時間時 Now 已是抵達時刻，不再加。
 func TestDepartNowJudgesAtArrival(t *testing.T) {
 	cLat, cLng := snapCenter(25.0478, 121.5170)
-	at20 := func(id string, hours OpeningHours) Restaurant { // 量化圓心正北 1500 m：步行 20 分鐘
-		return rest(func(r *Restaurant) {
+	at20 := func(id string, hours places.OpeningHours) places.Restaurant { // 量化圓心正北 1500 m：步行 20 分鐘
+		return rest(func(r *places.Restaurant) {
 			r.PlaceID, r.Hours, r.Lat, r.Lng = id, hours, cLat+1500/111194.93, cLng
 		})
 	}
-	rs := []Restaurant{
-		at20("gone", daily([2]int{0, 735})), // 12:15 打烊：現在營業、抵達已打烊；同時初選落選，守 shortlist 路徑
+	rs := []places.Restaurant{
+		at20("gone", places.Daily([2]int{0, 735})), // 12:15 打烊：現在營業、抵達已打烊；同時初選落選，守 shortlist 路徑
 		// 13:03 打烊：現在剩 63 分、抵達剩 43 分；若改從真實圓心算（約 1382 m）會剩 45 分 → 守 snapCenter
-		at20("tight", daily([2]int{0, 783})),
-		at20("opens", daily([2]int{725, 1440})), // 12:05 開門：現在未營業、抵達已營業
+		at20("tight", places.Daily([2]int{0, 783})),
+		at20("opens", places.Daily([2]int{725, 1440})), // 12:05 開門：現在未營業、抵達已營業
 		// 12:19 打烊：最慢（步行 20 分）抵達已打烊；取平均（17.75 分）會誤留 → 守「最慢成員」
-		at20("slowest", daily([2]int{0, 739})),
+		at20("slowest", places.Daily([2]int{0, 739})),
 	}
 	members := []Member{member(nil), member(func(m *Member) { m.UserID, m.Transport = "u2", "transit" })} // 大眾運輸 15.5 分
 	for _, tc := range []struct {
@@ -472,7 +491,7 @@ func TestDepartNowJudgesAtArrival(t *testing.T) {
 		excluded, tightReason string // excluded：依輸入順序的「id:kinds」，| 分隔
 		tightMult             float64
 	}{
-		{true, "gone:shortlist,closed|slowest:closed", "13:03 打烊", ClosingSoonMult},
+		{true, "gone:shortlist,closed|slowest:closed", "13:03 打烊", weights.ClosingSoonMult},
 		{false, "gone:shortlist|opens:closed", "營業時間充裕", 1.0},
 	} {
 		res := Evaluate(EngineInput{Restaurants: rs, Members: members, ShortlistExcluded: map[string]bool{"gone": true},
@@ -514,35 +533,35 @@ func TestTimeJudgmentsUseRestaurantLocalTime(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		tz         string
-		hours      OpeningHours
+		hours      places.OpeningHours
 		tags       []string
 		local      time.Time
 		factor     string // 應出現的 trace 因素；"" = 只驗證保留
 		wantReason string
 	}{
-		{"東京 22:30 快打烊", "Asia/Tokyo", daily([2]int{660, 1380}), nil,
+		{"東京 22:30 快打烊", "Asia/Tokyo", places.Daily([2]int{660, 1380}), nil,
 			monday(tokyo, 22, 30), "closing_soon", "23:00 打烊"},
-		{"東京 17:30 已開門", "Asia/Tokyo", daily([2]int{1020, 1380}), nil,
+		{"東京 17:30 已開門", "Asia/Tokyo", places.Daily([2]int{1020, 1380}), nil,
 			monday(tokyo, 17, 30), "", ""},
-		{"紐約 08:00 早餐時段", "America/New_York", daily([2]int{0, 1440}), []string{"breakfast"},
+		{"紐約 08:00 早餐時段", "America/New_York", places.Daily([2]int{0, 1440}), []string{"breakfast"},
 			monday(newYork, 8, 0), "timeslot", "早餐時段加成"},
 		// 紐約週日 20:00 = 台北週一 08:00：星期也要跟著換，不能只換時鐘
-		{"紐約週日晚上跨日", "America/New_York", OpeningHours{"sun": {{1080, 1380}}}, nil,
+		{"紐約週日晚上跨日", "America/New_York", places.OpeningHours{"sun": {{1080, 1380}}}, nil,
 			time.Date(2026, 8, 2, 20, 0, 0, 0, newYork), "", ""},
-		{"時區未知沿用 APP_TZ", "", daily([2]int{0, 750}), nil,
+		{"時區未知沿用 APP_TZ", "", places.Daily([2]int{0, 750}), nil,
 			monday(appLocation, 12, 0), "closing_soon", "12:30 打烊"},
-		{"時區無效沿用 APP_TZ", "Mars/Base", daily([2]int{0, 750}), nil,
+		{"時區無效沿用 APP_TZ", "Mars/Base", places.Daily([2]int{0, 750}), nil,
 			monday(appLocation, 12, 0), "closing_soon", "12:30 打烊"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := rest(func(r *Restaurant) {
+			r := rest(func(r *places.Restaurant) {
 				r.TimeZone, r.Hours = tc.tz, tc.hours
 				if tc.tags != nil {
 					r.CuisineTags = tc.tags
 				}
 			})
 			// 比照正式路徑：roomEvalTime 一律回 APP_TZ 時刻
-			res := Evaluate(EngineInput{Restaurants: []Restaurant{r}, Members: []Member{member(nil)},
+			res := Evaluate(EngineInput{Restaurants: []places.Restaurant{r}, Members: []Member{member(nil)},
 				Now: tc.local.In(appLocation), CenterLat: r.Lat, CenterLng: r.Lng})
 			if len(res.Kept) != 1 {
 				t.Fatalf("當地營業中應保留，got excluded %+v", res.Excluded)
@@ -571,15 +590,15 @@ func TestEvaluateVotes(t *testing.T) {
 		boost float64
 		solo  bool
 	}{
-		{"two up votes boost score", map[string]VoteInfo{"a": {Ups: 2}}, false, 1 + 2*VoteBoostPerUp, false},
+		{"two up votes boost score", map[string]VoteInfo{"a": {Ups: 2}}, false, 1 + 2*weights.VoteBoostPerUp, false},
 		{"veto removes candidate", map[string]VoteInfo{"a": {Vetoers: []string{"小明", "小華"}}}, true, 0, false},
 		{"nil votes keep candidates neutral", nil, false, 1, false},
 		{"solo nil votes", nil, false, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := rest(func(r *Restaurant) { r.PlaceID = "a" })
-			b := rest(func(r *Restaurant) { r.PlaceID = "b" })
-			restaurants := []Restaurant{a, b}
+			a := rest(func(r *places.Restaurant) { r.PlaceID = "a" })
+			b := rest(func(r *places.Restaurant) { r.PlaceID = "b" })
+			restaurants := []places.Restaurant{a, b}
 			if tc.solo {
 				restaurants = restaurants[:1]
 			}
@@ -595,7 +614,7 @@ func TestEvaluateVotes(t *testing.T) {
 					t.Fatalf("veto kept=%+v excluded=%+v", res.Kept, res.Excluded)
 				}
 				e := res.Excluded[0]
-				if !hasKind(e.Kinds, "veto") || e.Reason != "遭 小明、小華 否決（可收回）" {
+				if !HasKind(e.Kinds, "veto") || e.Reason != "遭 小明、小華 否決（可收回）" {
 					t.Errorf("veto exclusion=%+v", e)
 				}
 				if p := res.Kept[0].Probability; p < 0.9999 || p > 1.0001 {
@@ -626,7 +645,7 @@ func recencyIn(rc RecencyCount, exploration string, nMembers int) EngineInput {
 	for i := range ms {
 		ms[i] = member(func(m *Member) { m.UserID = fmt.Sprintf("u%d", i) })
 	}
-	return EngineInput{Restaurants: []Restaurant{rest(nil)}, Members: ms,
+	return EngineInput{Restaurants: []places.Restaurant{rest(nil)}, Members: ms,
 		Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 		Recency:     map[string]RecencyCount{"p1": rc},
 		Exploration: exploration}
@@ -684,8 +703,8 @@ func TestRecencyFactor(t *testing.T) {
 // 場上固定放一家「舊店」（Recommended>0）：新店加成只在混合場景有相對意義，
 // 全場皆新時會被正規化抵銷、應為中性（D21）——單獨測 p1 時需要這個對照組。
 func exposureIn(c ExposureCount, exploration string) EngineInput {
-	old := rest(func(r *Restaurant) { r.PlaceID = "p-old" })
-	return EngineInput{Restaurants: []Restaurant{rest(nil), old}, Members: []Member{member(nil), member(nil), member(nil), member(nil)},
+	old := rest(func(r *places.Restaurant) { r.PlaceID = "p-old" })
+	return EngineInput{Restaurants: []places.Restaurant{rest(nil), old}, Members: []Member{member(nil), member(nil), member(nil), member(nil)},
 		Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 		Exposure:    map[string]ExposureCount{"p1": c, "p-old": {Recommended: 3}},
 		Exploration: exploration}
@@ -788,7 +807,7 @@ func TestChosenPenaltyIsPerCapita(t *testing.T) {
 
 func rainIn(w *Weather, transport string, lat float64) EngineInput {
 	return EngineInput{
-		Restaurants: []Restaurant{rest(func(r *Restaurant) { r.Lat = lat })},
+		Restaurants: []places.Restaurant{rest(func(r *places.Restaurant) { r.Lat = lat })},
 		Members:     []Member{member(func(m *Member) { m.Transport = transport })},
 		Now:         lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 		Weather: w,
@@ -866,7 +885,7 @@ func TestTimeSlotFactor(t *testing.T) {
 		{"11:00 結束", at(time.Monday, 11, 0), []string{"breakfast"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := Evaluate(EngineInput{Restaurants: []Restaurant{rest(func(r *Restaurant) { r.CuisineTags = tc.tags })}, Members: []Member{member(nil)}, Now: tc.now, CenterLat: 25.0478, CenterLng: 121.5170})
+			res := Evaluate(EngineInput{Restaurants: []places.Restaurant{rest(func(r *places.Restaurant) { r.CuisineTags = tc.tags })}, Members: []Member{member(nil)}, Now: tc.now, CenterLat: 25.0478, CenterLng: 121.5170})
 			if len(res.Kept) != 1 {
 				t.Fatalf("expected kept candidate: %+v", res.Excluded)
 			}
@@ -874,8 +893,8 @@ func TestTimeSlotFactor(t *testing.T) {
 			for _, e := range res.Kept[0].Trace {
 				if e.Factor == "timeslot" {
 					found = true
-					if e.Mult != TimeSlotBoostMult {
-						t.Errorf("mult = %v, want %v", e.Mult, TimeSlotBoostMult)
+					if e.Mult != weights.TimeSlotBoostMult {
+						t.Errorf("mult = %v, want %v", e.Mult, weights.TimeSlotBoostMult)
 					}
 				}
 			}
@@ -896,7 +915,7 @@ func TestSatisfactionEMA(t *testing.T) {
 		{"fold oldest to newest", []float64{1, 0}, 0.7, 0.001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := satisfactionEMA(tc.samples); math.Abs(got-tc.want) > tc.tolerance {
+			if got := SatisfactionEMA(tc.samples); math.Abs(got-tc.want) > tc.tolerance {
 				t.Fatalf("EMA = %v, want %v", got, tc.want)
 			}
 		})
@@ -926,7 +945,7 @@ func TestPrefFairnessBoost(t *testing.T) {
 			if tc.emptySecond {
 				ms[1].Cuisines = nil
 			}
-			result := Evaluate(EngineInput{Restaurants: []Restaurant{rest(nil)}, Members: ms, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170, Satisfaction: tc.satisfaction})
+			result := Evaluate(EngineInput{Restaurants: []places.Restaurant{rest(nil)}, Members: ms, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170, Satisfaction: tc.satisfaction})
 			if len(result.Kept) != 1 {
 				t.Fatalf("expected kept candidate: %+v", result)
 			}
@@ -958,10 +977,10 @@ func TestNewFactorsChangeOutcome(t *testing.T) {
 		t.Fatalf("%s 不在 kept", key)
 		return 0
 	}
-	near := rest(func(r *Restaurant) { r.PlaceID = "near" })
-	far := rest(func(r *Restaurant) { r.PlaceID = "far"; r.Lat = 25.0586 }) // ~1.2km
+	near := rest(func(r *places.Restaurant) { r.PlaceID = "near" })
+	far := rest(func(r *places.Restaurant) { r.PlaceID = "far"; r.Lat = 25.0586 }) // ~1.2km
 	base := func() EngineInput {
-		return EngineInput{Restaurants: []Restaurant{near, far}, Members: []Member{member(nil), member(nil), member(nil), member(nil)},
+		return EngineInput{Restaurants: []places.Restaurant{near, far}, Members: []Member{member(nil), member(nil), member(nil), member(nil)},
 			Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170}
 	}
 
@@ -988,17 +1007,17 @@ func TestNewFactorsChangeOutcome(t *testing.T) {
 			return off, on
 		}},
 		{"breakfast time boost", "bf", 0.03, false, func() (EngineInput, EngineInput) {
-			bf := rest(func(r *Restaurant) { r.PlaceID = "bf"; r.CuisineTags = []string{"breakfast", "japanese"} })
+			bf := rest(func(r *places.Restaurant) { r.PlaceID = "bf"; r.CuisineTags = []string{"breakfast", "japanese"} })
 			off, on := base(), base()
-			off.Restaurants = []Restaurant{near, bf}
-			on.Restaurants = []Restaurant{near, bf}
+			off.Restaurants = []places.Restaurant{near, bf}
+			on.Restaurants = []places.Restaurant{near, bf}
 			on.Now = at(time.Monday, 8, 0)
 			return off, on
 		}},
 		{"four-person fairness boosts least satisfied preference", "jp", 0.04, false, func() (EngineInput, EngineInput) {
 			mk := func() EngineInput {
 				return EngineInput{
-					Restaurants: []Restaurant{rest(func(r *Restaurant) { r.PlaceID = "jp" }), rest(func(r *Restaurant) { r.PlaceID = "tw"; r.CuisineTags = []string{"taiwanese"} })},
+					Restaurants: []places.Restaurant{rest(func(r *places.Restaurant) { r.PlaceID = "jp" }), rest(func(r *places.Restaurant) { r.PlaceID = "tw"; r.CuisineTags = []string{"taiwanese"} })},
 					Members:     []Member{member(nil), member(func(m *Member) { m.UserID = "u3" }), member(func(m *Member) { m.UserID = "u4"; m.Cuisines = []string{"taiwanese"} }), member(func(m *Member) { m.UserID = "u2"; m.Cuisines = []string{"taiwanese"} })},
 					Now:         lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 				}
@@ -1026,30 +1045,30 @@ func TestCuisineFilterAndQueryMatches(t *testing.T) {
 	noPref := Member{UserID: "u2", DisplayName: "無偏好", BudgetMax: 1600, MaxDistanceM: 3000, Transport: "walking"}
 	taiwaneseFan := Member{UserID: "u-tw", DisplayName: "台菜", BudgetMax: 1600, Cuisines: []string{"taiwanese"}, MaxDistanceM: 3000, Transport: "walking"}
 	veg := Member{UserID: "u4", DisplayName: "吃素", BudgetMax: 1600, Dietary: []string{"vegetarian"}, MaxDistanceM: 3000, Transport: "walking"}
-	tagged := Restaurant{PlaceID: "p-tag", Name: "正牌拉麵", CuisineTags: []string{"japanese", "ramen"}, PriceLevel: 1, Hours: daily([2]int{0, 1440})}
-	matched := Restaurant{PlaceID: "p-qm", Name: "麵框框", QueryMatches: []string{"ramen"}, PriceLevel: 1, Hours: daily([2]int{0, 1440})}
-	other := Restaurant{PlaceID: "p-other", Name: "無關店", CuisineTags: []string{"korean"}, PriceLevel: 1, Hours: daily([2]int{0, 1440})}
-	noodle := Restaurant{PlaceID: "p-tw-qm", Name: "台式麵店", CuisineTags: []string{}, QueryMatches: []string{"taiwanese"}, PriceLevel: 1, Hours: daily([2]int{0, 1440})}
-	queryOnly := Restaurant{ID: "veg-query-only", Name: "素坊燒肉", CuisineTags: []string{"korean"}, QueryMatches: []string{"vegetarian"}, PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440})}
-	canonical := Restaurant{ID: "veg-real", Name: "春天素食", CuisineTags: []string{"vegetarian_friendly", "taiwanese"}, PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: daily([2]int{0, 1440})}
+	tagged := places.Restaurant{PlaceID: "p-tag", Name: "正牌拉麵", CuisineTags: []string{"japanese", "ramen"}, PriceLevel: 1, Hours: places.Daily([2]int{0, 1440})}
+	matched := places.Restaurant{PlaceID: "p-qm", Name: "麵框框", QueryMatches: []string{"ramen"}, PriceLevel: 1, Hours: places.Daily([2]int{0, 1440})}
+	other := places.Restaurant{PlaceID: "p-other", Name: "無關店", CuisineTags: []string{"korean"}, PriceLevel: 1, Hours: places.Daily([2]int{0, 1440})}
+	noodle := places.Restaurant{PlaceID: "p-tw-qm", Name: "台式麵店", CuisineTags: []string{}, QueryMatches: []string{"taiwanese"}, PriceLevel: 1, Hours: places.Daily([2]int{0, 1440})}
+	queryOnly := places.Restaurant{ID: "veg-query-only", Name: "素坊燒肉", CuisineTags: []string{"korean"}, QueryMatches: []string{"vegetarian"}, PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440})}
+	canonical := places.Restaurant{ID: "veg-real", Name: "春天素食", CuisineTags: []string{"vegetarian_friendly", "taiwanese"}, PriceLevel: 1, Lat: 25.0478, Lng: 121.5170, Hours: places.Daily([2]int{0, 1440})}
 	// 自訂菜系沒有 canonical tag，只能靠同 key 的查詢命中入池
 	customFan := Member{UserID: "u-custom", DisplayName: "想吃泰式", BudgetMax: 1600, Cuisines: []string{"custom:泰式"}, MaxDistanceM: 3000, Transport: "walking"}
-	thai := Restaurant{PlaceID: "p-thai", Name: "泰式小館", QueryMatches: []string{"custom:泰式"}, PriceLevel: 1, Hours: daily([2]int{0, 1440})}
+	thai := places.Restaurant{PlaceID: "p-thai", Name: "泰式小館", QueryMatches: []string{"custom:泰式"}, PriceLevel: 1, Hours: places.Daily([2]int{0, 1440})}
 	for _, tc := range []struct {
 		name                 string
-		restaurants          []Restaurant
+		restaurants          []places.Restaurant
 		member               Member
 		filter               bool
 		wantKept             int
 		wantKind, wantReason string
 	}{
-		{"filter accepts tags and query matches", []Restaurant{tagged, matched, other}, ramenFan, true, 2, "cuisine", "不符成員菜系偏好"},
-		{"empty preference disables filter", []Restaurant{other}, noPref, true, 1, "", ""},
-		{"filter off keeps unrelated cuisine", []Restaurant{other}, ramenFan, false, 1, "", ""},
-		{"Taiwanese query evidence does not change canonical tags", []Restaurant{noodle}, taiwaneseFan, true, 1, "", ""},
-		{"strict dietary rejects query-only evidence", []Restaurant{queryOnly}, veg, false, 0, "dietary", ""},
-		{"strict dietary accepts canonical evidence", []Restaurant{canonical}, veg, false, 1, "", ""},
-		{"filter accepts custom cuisine query matches", []Restaurant{thai, other}, customFan, true, 1, "cuisine", "不符成員菜系偏好"},
+		{"filter accepts tags and query matches", []places.Restaurant{tagged, matched, other}, ramenFan, true, 2, "cuisine", "不符成員菜系偏好"},
+		{"empty preference disables filter", []places.Restaurant{other}, noPref, true, 1, "", ""},
+		{"filter off keeps unrelated cuisine", []places.Restaurant{other}, ramenFan, false, 1, "", ""},
+		{"Taiwanese query evidence does not change canonical tags", []places.Restaurant{noodle}, taiwaneseFan, true, 1, "", ""},
+		{"strict dietary rejects query-only evidence", []places.Restaurant{queryOnly}, veg, false, 0, "dietary", ""},
+		{"strict dietary accepts canonical evidence", []places.Restaurant{canonical}, veg, false, 1, "", ""},
+		{"filter accepts custom cuisine query matches", []places.Restaurant{thai, other}, customFan, true, 1, "cuisine", "不符成員菜系偏好"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := Evaluate(EngineInput{Restaurants: tc.restaurants, Members: []Member{tc.member}, Now: lunchMonday, CuisineFilter: tc.filter})
@@ -1057,7 +1076,7 @@ func TestCuisineFilterAndQueryMatches(t *testing.T) {
 				t.Fatalf("kept=%+v excluded=%+v, want %d kept", res.Kept, res.Excluded, tc.wantKept)
 			}
 			if tc.wantKind != "" {
-				if len(res.Excluded) != 1 || !hasKind(res.Excluded[0].Kinds, tc.wantKind) || !strings.Contains(res.Excluded[0].Reason, tc.wantReason) {
+				if len(res.Excluded) != 1 || !HasKind(res.Excluded[0].Kinds, tc.wantKind) || !strings.Contains(res.Excluded[0].Reason, tc.wantReason) {
 					t.Fatalf("exclusions=%+v, want kind=%s reason containing %q", res.Excluded, tc.wantKind, tc.wantReason)
 				}
 			}
@@ -1073,8 +1092,8 @@ func TestCuisineFilterAndQueryMatches(t *testing.T) {
 // 未知（nil）必須保留：Google 在台灣約一半沒給，把未知當「否」會讓無障礙模式刷掉一半候選。
 func TestAccessibilityMode(t *testing.T) {
 	m := Member{UserID: "u1", DisplayName: "小明", BudgetMax: 1600, MaxDistanceM: 3000, Transport: "walking"}
-	open := daily([2]int{0, 1440})
-	rs := []Restaurant{
+	open := places.Daily([2]int{0, 1440})
+	rs := []places.Restaurant{
 		{PlaceID: "p-yes", Name: "有坡道", Hours: open, WheelchairEntrance: new(true)},
 		{PlaceID: "p-no", Name: "有台階", Hours: open, WheelchairEntrance: new(false)},
 		{PlaceID: "p-unknown", Name: "沒資料", Hours: open},
@@ -1099,7 +1118,7 @@ func TestAccessibilityMode(t *testing.T) {
 				t.Fatalf("kept=%v, want %v (excluded=%+v)", kept, want, res.Excluded)
 			}
 			if tc.filter && (len(res.Excluded) != 1 || res.Excluded[0].Restaurant.PlaceID != "p-no" ||
-				!hasKind(res.Excluded[0].Kinds, "accessibility") || !strings.Contains(res.Excluded[0].Reason, "無障礙")) {
+				!HasKind(res.Excluded[0].Kinds, "accessibility") || !strings.Contains(res.Excluded[0].Reason, "無障礙")) {
 				t.Fatalf("excluded=%+v, want p-no with kind accessibility", res.Excluded)
 			}
 		})
@@ -1117,7 +1136,7 @@ func TestMemberLikesQueryMatches(t *testing.T) {
 		{"unrelated room query", []string{"korean"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := memberLikes(m, Restaurant{QueryMatches: tc.matches}); got != tc.want {
+			if got := MemberLikes(m, places.Restaurant{QueryMatches: tc.matches}); got != tc.want {
 				t.Fatalf("memberLikes=%v, want %v", got, tc.want)
 			}
 		})
@@ -1148,13 +1167,13 @@ func TestRatingFactor(t *testing.T) {
 		{"沒選的成員不拉低基準", 3.5, prefs(4.0, 0), "rating", 0.8, "Google 評分 3.5，低於成員期望 4.0"},
 		// 平均 4.25 先捨入成顯示的 4.3 再比：不捨入就會說 4.3「高於」畫面上寫的 4.3
 		{"平均捨入到一位小數再比", 4.3, prefs(4.0, 4.5), "rating", 1.0, "Google 評分 4.3，符合成員期望"},
-		{"加權有上限", 5.0, prefs(3.0), "rating", RatingMultMax, "Google 評分 5.0，高於成員期望 3.0"},
-		{"降權有下限", 1.0, prefs(5.0), "rating", RatingMultMin, "Google 評分 1.0，低於成員期望 5.0"},
+		{"加權有上限", 5.0, prefs(3.0), "rating", weights.RatingMultMax, "Google 評分 5.0，高於成員期望 3.0"},
+		{"降權有下限", 1.0, prefs(5.0), "rating", weights.RatingMultMin, "Google 評分 1.0，低於成員期望 5.0"},
 		{"沒人選評分不作用", 4.5, prefs(0, 0), "", 1.0, ""},
 		{"Google 沒給評分不臆測", 0, prefs(4.0), "", 1.0, ""},
 	}
 	for _, c := range cases {
-		e := ratingFactor(rest(func(r *Restaurant) { r.Rating = c.rating }), EngineInput{Members: c.members})
+		e := ratingFactor(rest(func(r *places.Restaurant) { r.Rating = c.rating }), EngineInput{Members: c.members})
 		if e.Factor != c.wantFactor || math.Abs(e.Mult-c.wantMult) > 1e-9 || e.Reason != c.wantReason {
 			t.Errorf("%s: got %+v, want {%s %v %s}", c.name, e, c.wantFactor, c.wantMult, c.wantReason)
 		}
@@ -1163,9 +1182,9 @@ func TestRatingFactor(t *testing.T) {
 
 // 接進 Evaluate：同條件的兩家店，評分高於期望的那家機率較高，trace 也帶著評分理由
 func TestRatingFactorChangesOutcome(t *testing.T) {
-	high := rest(func(r *Restaurant) { r.Rating = 4.6 })
-	low := rest(func(r *Restaurant) { r.PlaceID = "p2"; r.Rating = 3.6 })
-	in := EngineInput{Restaurants: []Restaurant{high, low}, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
+	high := rest(func(r *places.Restaurant) { r.Rating = 4.6 })
+	low := rest(func(r *places.Restaurant) { r.PlaceID = "p2"; r.Rating = 3.6 })
+	in := EngineInput{Restaurants: []places.Restaurant{high, low}, Now: lunchMonday, CenterLat: 25.0478, CenterLng: 121.5170,
 		Members: []Member{member(func(m *Member) { m.RatingPref = 4.1 })}}
 	res := Evaluate(in)
 	if len(res.Kept) != 2 || !(res.Kept[0].Probability > res.Kept[1].Probability) {
@@ -1180,5 +1199,25 @@ func TestRatingFactorChangesOutcome(t *testing.T) {
 	res = Evaluate(in)
 	if math.Abs(res.Kept[0].Probability-res.Kept[1].Probability) > 1e-12 {
 		t.Errorf("沒人選評分時機率應相同：%v vs %v", res.Kept[0].Probability, res.Kept[1].Probability)
+	}
+}
+
+func TestClosingFactorAcrossDays(t *testing.T) {
+	split := places.OpeningHours{"fri": {{600, 1440}}, "sat": {{0, 720}}}
+	for _, tc := range []struct {
+		name  string
+		hours places.OpeningHours
+		now   time.Time
+		want  float64
+	}{
+		{"午夜後仍營業", split, at(time.Friday, 23, 0), 1},
+		{"隔天即將打烊", split, at(time.Saturday, 11, 30), weights.ClosingSoonMult},
+		{"24/7", places.Daily([2]int{0, 1440}), at(time.Monday, 12, 0), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := closingFactor(places.Restaurant{Hours: tc.hours}, EngineInput{Now: tc.now}); got.Mult != tc.want {
+				t.Fatalf("closingFactor = %+v, want %v", got, tc.want)
+			}
+		})
 	}
 }

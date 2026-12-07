@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"testing"
+
+	"server/internal/places"
 )
 
 func TestCachedRestaurantsPersistAndFilterPrimaryType(t *testing.T) {
@@ -14,9 +16,9 @@ func TestCachedRestaurantsPersistAndFilterPrimaryType(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 
-	valid := []Restaurant{{
+	valid := []places.Restaurant{{
 		PlaceID: "cache-primary-valid", Name: "可前往麵店", PrimaryType: "noodle_shop",
-		Lat: 0.12345, Lng: 0.12345, Hours: OpeningHours{}, TimeZone: "Asia/Tokyo",
+		Lat: 0.12345, Lng: 0.12345, Hours: places.OpeningHours{}, TimeZone: "Asia/Tokyo",
 	}}
 	if _, err := UpsertRestaurants(ctx, tx, valid, "google"); err != nil {
 		t.Fatal(err)
@@ -76,7 +78,7 @@ func TestWheelchairEntranceRoundTrip(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 
-	in := []Restaurant{
+	in := []places.Restaurant{
 		{PlaceID: "wheelchair-yes", Name: "有坡道", PrimaryType: "restaurant", Lat: 0.3, Lng: 0.3, WheelchairEntrance: new(true)},
 		{PlaceID: "wheelchair-no", Name: "有台階", PrimaryType: "restaurant", Lat: 0.3, Lng: 0.3, WheelchairEntrance: new(false)},
 		{PlaceID: "wheelchair-unknown", Name: "沒資料", PrimaryType: "restaurant", Lat: 0.3, Lng: 0.3},
@@ -119,10 +121,10 @@ func TestUpsertRestaurantsReturnsEachRowID(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
 
-	in := []Restaurant{
-		{PlaceID: "upsert-id-a", Name: "甲", PrimaryType: "restaurant", Lat: 0.2, Lng: 0.2, Hours: OpeningHours{}},
-		{PlaceID: "upsert-id-b", Name: "乙", PrimaryType: "restaurant", Lat: 0.2, Lng: 0.2, Hours: OpeningHours{}, CuisineTags: []string{"japanese"}},
-		{PlaceID: "upsert-id-c", Name: "丙", PrimaryType: "restaurant", Lat: 0.2, Lng: 0.2, Hours: OpeningHours{}},
+	in := []places.Restaurant{
+		{PlaceID: "upsert-id-a", Name: "甲", PrimaryType: "restaurant", Lat: 0.2, Lng: 0.2, Hours: places.OpeningHours{}},
+		{PlaceID: "upsert-id-b", Name: "乙", PrimaryType: "restaurant", Lat: 0.2, Lng: 0.2, Hours: places.OpeningHours{}, CuisineTags: []string{"japanese"}},
+		{PlaceID: "upsert-id-c", Name: "丙", PrimaryType: "restaurant", Lat: 0.2, Lng: 0.2, Hours: places.OpeningHours{}},
 	}
 	wantTags := []string{`[]`, `["japanese"]`, `[]`}
 	first, err := UpsertRestaurants(ctx, tx, in, "google")

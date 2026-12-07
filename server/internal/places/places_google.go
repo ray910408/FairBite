@@ -1,4 +1,4 @@
-package main
+package places
 
 import (
 	"bytes"
@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"server/internal/weights"
 )
 
 // Places API (New) Nearby Search。快取條款：place_id 永存、其餘欄位 30 天內刷新
@@ -122,7 +124,7 @@ var foreignCuisinePrimaryTypes = map[string]bool{
 // cuisineTypeConflict：查詢的國別菜系與店的 primaryType 所屬國別不同（ADR-0006 的「明顯衝突」）。
 // 只看 primaryType：chinese_restaurant 這類跨國別的通用型不算衝突，交給 query match 判斷。
 func cuisineTypeConflict(cuisine, primaryType string) bool {
-	if !NationalCuisines[cuisine] {
+	if !weights.NationalCuisines[cuisine] {
 		return false
 	}
 	if foreignCuisinePrimaryTypes[primaryType] {
@@ -133,7 +135,7 @@ func cuisineTypeConflict(cuisine, primaryType string) bool {
 		if tag == cuisine {
 			return false
 		}
-		national = national || NationalCuisines[tag]
+		national = national || weights.NationalCuisines[tag]
 	}
 	return national
 }
@@ -166,7 +168,7 @@ var googleMealPrimaryTypes = map[string]struct{}{
 }
 
 // request 端 blocklist 只負責在 Google 套用 20 筆上限前提高名額效率，不是正確性判準。
-// 清單刻意可以不完整；漏網者仍由 gIsMealPrimaryType 這個唯一正確性閘門 fail-closed。
+// 清單刻意可以不完整；漏網者仍由 IsMealPrimaryType 這個唯一正確性閘門 fail-closed。
 // 不可改成 includedPrimaryTypes：Google 上限為 50，而允許的餐飲 primary types 遠超過上限。
 var googleRequestExcludedPrimaryTypes = []string{
 	"hypermarket",
@@ -221,7 +223,7 @@ func (*googleProvider) Source() string { return "google" }
 
 func (g *googleProvider) call(ctx context.Context, lat, lng float64, radiusM int) (PlacesSearchResult, error) {
 	body := map[string]any{
-		// includedTypes 只擴大 Google 的召回範圍；正確性仍由 gIsMealPrimaryType 單一把關，
+		// includedTypes 只擴大 Google 的召回範圍；正確性仍由 IsMealPrimaryType 單一把關，
 		// 多列幾個類型不會放寬正確性閘門。反過來，沒列進來的類型只要店家 types 裡沒有
 		// restaurant 就會被這道 request 端過濾擋掉，永遠進不了候選——所以映射到 light_meal
 		// 與 dessert 的非 _restaurant 類型全部要列。
@@ -291,7 +293,7 @@ func (g *googleProvider) fetchPlaces(ctx context.Context, endpoint string, body 
 	unknown := map[string]bool{}
 	untagged := 0
 	for _, p := range out.Places {
-		if !gIsMealPrimaryType(p.PrimaryType) {
+		if !IsMealPrimaryType(p.PrimaryType) {
 			rejected = append(rejected, p.ID)
 			continue
 		}
@@ -368,16 +370,16 @@ func gRejectQueryMatch(cuisine string, p gPlace) bool {
 	if cuisine == "dessert" {
 		return hasHotMealCuisine(gTags(p))
 	}
-	if !HotMealCuisines[cuisine] {
+	if !weights.HotMealCuisines[cuisine] {
 		return false
 	}
-	if DessertOnlyPrimaryTypes[p.PrimaryType] {
+	if weights.DessertOnlyPrimaryTypes[p.PrimaryType] {
 		return true // tier1：甜品專門店標熱食＝明顯荒謬
 	}
 	if cuisineTypeConflict(cuisine, p.PrimaryType) {
 		return true // 國別衝突：「台式料理」召回的泰式店
 	}
-	if LightDrinkPrimaryTypes[p.PrimaryType] && !gHasMealEvidence(p.Types) {
+	if weights.LightDrinkPrimaryTypes[p.PrimaryType] && !gHasMealEvidence(p.Types) {
 		return true // tier2：純輕飲、無任何供餐證據
 	}
 	return false
@@ -385,7 +387,7 @@ func gRejectQueryMatch(cuisine string, p gPlace) bool {
 
 func hasHotMealCuisine(tags []string) bool {
 	for _, tag := range tags {
-		if HotMealCuisines[tag] {
+		if weights.HotMealCuisines[tag] {
 			return true
 		}
 	}
@@ -437,7 +439,7 @@ type textOut struct {
 // pageToken）。結果先落各自的 slot，Wait 後依查詢詞原順序串接——SearchNearby 合併是 first-wins，
 // 串接順序跟著完成先後漂移就會讓輸出失去決定性。
 func (g *googleProvider) taiwaneseTextSearch(ctx context.Context, lat, lng float64, radiusM int, textCalls, partialFailures *atomic.Int32) textOut {
-	queries := CuisineSearchQueries["taiwanese"]
+	queries := weights.CuisineSearchQueries["taiwanese"]
 	slots := make([]textOut, len(queries))
 	decoded := make([]bool, len(queries))
 	var wg sync.WaitGroup
@@ -487,7 +489,7 @@ func (g *googleProvider) taiwaneseTextSearch(ctx context.Context, lat, lng float
 // SearchNearby 在搜尋流程中的位置（上下游資料流）：
 //
 //	handleSearch（host 按「開始搜尋餐廳」）          Google Places API (New)
-//	  │ members(call-time) → cuisineUnion(K 個菜系 ＋ 嚴格禁忌檢索詞)
+//	  │ members(call-time) → CuisineUnion(K 個菜系 ＋ 嚴格禁忌檢索詞)
 //	  ▼
 //	SearchNearby(lat, lng, radiusM, cuisines)
 //	  ├─ searchNearby ────────────────────────────► 20 筆熱門（圓形 locationRestriction）
@@ -495,8 +497,8 @@ func (g *googleProvider) taiwaneseTextSearch(ctx context.Context, lat, lng float
 //	  ├─ ∥ textSearch("拉麵") ─────────────────────► ≤15 筆語意相關（pageSize 15，eng review 6）
 //	  ├─ ∥ textSearch("火鍋") … K 支並行 ──────────►（locationBias 圓＋haversine 硬過濾 radiusM 外）
 //	  ├─ ∥ textSearch("素食")（僅當有成員勾嚴格禁忌）──►（QueryMatches 標 "vegetarian"，
-//	  │                                                   memberLikes 與 DietaryRequires 都不讀它）
-//	  │    ├─ meal gate：gIsMealPrimaryType fail-closed（拒者入 RejectedPlaceIDs）
+//	  │                                                   MemberLikes 與 DietaryRequires 都不讀它）
+//	  │    ├─ meal gate：IsMealPrimaryType fail-closed（拒者入 RejectedPlaceIDs）
 //	  │    ├─ 衝突防護：熱食遇甜品專門／純輕飲／他國 primaryType 拒 match；dessert 只拒 canonical 熱食 tag（店保留、match 不標）
 //	  │    └─ 失敗（重試×2 後）→ log 容忍並記入 UnfulfilledTerms，其餘支照常（部分成功不降級）
 //	  ▼
@@ -507,7 +509,7 @@ func (g *googleProvider) taiwaneseTextSearch(ctx context.Context, lat, lng float
 //	closed→tombstone／rejected→逐出 ▶ 快取交易先 commit（restaurants upsert；QueryMatches 不落快取）
 //	  ▼
 //	候選交易：freeze（tx 內重讀 cuisine_filter＋成員、半徑收斂、檢索詞漂移：菜系吃過濾閘門／嚴格禁忌不吃）
-//	  → Evaluate（memberLikes = tags ∪ query_matches；cuisine_filter=true 時菜系為硬性條件 kind "cuisine"）
+//	  → Evaluate（MemberLikes = tags ∪ query_matches；cuisine_filter=true 時菜系為硬性條件 kind "cuisine"）
 //	  → ReplaceCandidates（query_matches 隨 kept/excluded 列落 room_candidates）→ rescore/draw 讀同欄位回圈
 func (g *googleProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (PlacesSearchResult, error) {
 	textCtx, cancelText := context.WithCancel(ctx)
@@ -540,9 +542,9 @@ func (g *googleProvider) SearchNearby(ctx context.Context, lat, lng float64, rad
 		}
 		cancelText()
 	}()
-	// cuisines 是 cuisineUnion 的輸出：跨成員已排序去重
+	// cuisines 是 CuisineUnion 的輸出：跨成員已排序去重
 	for i, c := range cuisines {
-		queries := cuisineSearchQueries(c)
+		queries := weights.SearchQueriesFor(c)
 		if len(queries) == 0 {
 			continue // 沒有查詢詞的菜系（防未來 key 漂移）：只靠 nearby＋types
 		}
@@ -709,7 +711,7 @@ func filterInheritedMatches(restaurant Restaurant, matches []string) []string {
 	out := matches[:0]
 	for _, c := range matches {
 		if (c == "dessert" && hasHotMealCuisine(restaurant.CuisineTags)) ||
-			(HotMealCuisines[c] && DessertOnlyPrimaryTypes[restaurant.PrimaryType]) ||
+			(weights.HotMealCuisines[c] && weights.DessertOnlyPrimaryTypes[restaurant.PrimaryType]) ||
 			cuisineTypeConflict(c, restaurant.PrimaryType) {
 			continue
 		}
@@ -731,7 +733,7 @@ func dedupeStrings(ss []string) []string {
 	return out
 }
 
-func gIsMealPrimaryType(primaryType string) bool {
+func IsMealPrimaryType(primaryType string) bool {
 	if primaryType == "restaurant" || strings.HasSuffix(primaryType, "_restaurant") {
 		return true
 	}
@@ -761,7 +763,7 @@ func gPrice(level string) int {
 	if v, ok := gPriceLevels[level]; ok {
 		return v
 	}
-	return PriceLevelUnknown
+	return weights.PriceLevelUnknown
 }
 
 func gHours(p gPlace) OpeningHours {

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"server/internal/places"
 )
 
 func TestLoadAppLocationAfterDotenv(t *testing.T) {
@@ -97,7 +99,7 @@ func TestNowInAppTZUsesTaipeiWallClockForOpeningHours(t *testing.T) {
 		clockNow = originalNow
 	})
 
-	hours := OpeningHours{"mon": {{18 * 60, 22 * 60}}}
+	hours := places.OpeningHours{"mon": {{18 * 60, 22 * 60}}}
 	if hours.IsOpenAt(baseUTC) {
 		t.Fatal("UTC 10:00 wall clock must be outside the 18:00-22:00 period")
 	}

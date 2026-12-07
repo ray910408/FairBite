@@ -1,4 +1,4 @@
-package main
+package places
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"server/internal/weights"
 )
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -129,7 +131,7 @@ func TestCuisinePrimaryTypeProductBoundaries(t *testing.T) {
 		{"cafe", true}, {"coffee_shop", true}, {"bakery", false}, {"bar", false},
 	} {
 		t.Run(tc.primaryType, func(t *testing.T) {
-			if got := gIsMealPrimaryType(tc.primaryType); got != tc.want {
+			if got := IsMealPrimaryType(tc.primaryType); got != tc.want {
 				t.Fatalf("meal primary type = %v, want %v", got, tc.want)
 			}
 		})
@@ -350,7 +352,7 @@ func TestGoogleProviderMapping(t *testing.T) {
 	if hasTag(late.CuisineTags, "vegetarian_friendly") {
 		t.Errorf("servesVegetarianFood 不得產出 vegetarian_friendly：%v", late.CuisineTags)
 	}
-	if late.PriceLevel != PriceLevelUnknown {
+	if late.PriceLevel != weights.PriceLevelUnknown {
 		t.Errorf("缺 priceLevel 應為 PriceLevelUnknown，got %d", late.PriceLevel)
 	}
 	if !late.Hours.IsOpenAt(at(time.Saturday, 1, 0)) || late.Hours.IsOpenAt(at(time.Saturday, 3, 0)) {
@@ -765,8 +767,8 @@ func TestQueryMatchRejectsForeignNationalPrimaryType(t *testing.T) {
 		}
 	}
 	// gRejectQueryMatch 對非熱食提早 return，filterInheritedMatches 沒有——國別必須是熱食，兩條路徑才一致
-	for c := range NationalCuisines {
-		if !HotMealCuisines[c] {
+	for c := range weights.NationalCuisines {
+		if !weights.HotMealCuisines[c] {
 			t.Errorf("NationalCuisines 的 %s 不在 HotMealCuisines", c)
 		}
 	}
@@ -943,7 +945,7 @@ func TestGoogleSearchNearbyTaiwaneseStopsOnCancellation(t *testing.T) {
 // 第二個詞刻意先完成（第一個詞的頁 1 要等第二個詞翻到頁 2 才回應），結果仍須依查詢詞原順序串接——
 // 按完成先後串接會讓 SearchNearby 的 first-wins 合併失去決定性。
 func TestTaiwaneseTextSearchRunsQueriesConcurrentlyInQueryOrder(t *testing.T) {
-	queries := CuisineSearchQueries["taiwanese"]
+	queries := weights.CuisineSearchQueries["taiwanese"]
 	if len(queries) != 2 {
 		t.Fatalf("this test pins the two-query layout, got %v", queries)
 	}

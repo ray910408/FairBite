@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"server/internal/engine"
+	"server/internal/weights"
 )
 
 func TestOpenMeteoParsesAndCaches(t *testing.T) {
@@ -41,7 +44,7 @@ func TestCurrentCached(t *testing.T) {
 	}{
 		{"cold cache never fetches", false, 0, 0, false},
 		{"warm cache never refetches", true, 0, 0, true},
-		{"expired entry serves stale", true, WeatherCacheTTL + time.Hour, 0, true},
+		{"expired entry serves stale", true, weights.WeatherCacheTTL + time.Hour, 0, true},
 		{"future hour cannot borrow previous bucket", true, 0, time.Hour, false},
 		{"current hour falls back to previous bucket", true, time.Hour, time.Hour, true},
 		{"two hours away misses", true, time.Hour, 2 * time.Hour, false},
@@ -81,7 +84,7 @@ func TestWeatherCacheEvictsOldEntriesOnSuccessfulCurrent(t *testing.T) {
 	}))
 	defer srv.Close()
 	p := NewOpenMeteoProvider(srv.URL).(*openMeteoProvider)
-	p.cache["old-cache"] = weatherEntry{w: Weather{RainMM: 9}, at: base.Add(-24*time.Hour - time.Second)}
+	p.cache["old-cache"] = weatherEntry{w: engine.Weather{RainMM: 9}, at: base.Add(-24*time.Hour - time.Second)}
 	p.failAt["old-failure"] = base.Add(-time.Hour - time.Second)
 
 	if _, err := p.Current(context.Background(), 25, 121, base); err != nil {
@@ -133,7 +136,7 @@ func TestWeatherNegativeCache(t *testing.T) {
 	if _, err := p.Current(context.Background(), 25, 121, base); err == nil || calls != 1 {
 		t.Fatalf("1 分鐘內不應重打 API：calls=%d", calls)
 	}
-	clockNow = func() time.Time { return base.Add(WeatherFailRetryTTL + time.Second) }
+	clockNow = func() time.Time { return base.Add(weights.WeatherFailRetryTTL + time.Second) }
 	if _, err := p.Current(context.Background(), 25, 121, base); err == nil || calls != 2 {
 		t.Fatalf("退避期滿應重試：calls=%d", calls)
 	}
@@ -173,7 +176,7 @@ func TestOpenMeteoCacheExpires(t *testing.T) {
 	if _, err := p.Current(context.Background(), 25, 121, base); err != nil || calls != 1 {
 		t.Fatalf("first fetch: err=%v calls=%d", err, calls)
 	}
-	clockNow = func() time.Time { return base.Add(WeatherCacheTTL + time.Minute) }
+	clockNow = func() time.Time { return base.Add(weights.WeatherCacheTTL + time.Minute) }
 	if _, err := p.Current(context.Background(), 25, 121, base); err != nil || calls != 2 {
 		t.Fatalf("TTL 過期後應重抓：err=%v calls=%d", err, calls)
 	}

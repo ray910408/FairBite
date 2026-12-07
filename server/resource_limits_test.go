@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"server/internal/engine"
 )
 
 type weatherRoundTripper func(*http.Request) (*http.Response, error)
@@ -43,7 +45,7 @@ func TestFullWeatherCacheDoesNotReturnUncacheableScoringData(t *testing.T) {
 	p := NewOpenMeteoProvider("").(*openMeteoProvider)
 	now := clockNow()
 	for i := 0; i < weatherCacheMaxEntries; i++ {
-		p.cache[fmt.Sprint(i)] = weatherEntry{w: Weather{RainMM: 1}, at: now}
+		p.cache[fmt.Sprint(i)] = weatherEntry{w: engine.Weather{RainMM: 1}, at: now}
 	}
 	p.client.Transport = weatherRoundTripper(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"current":{"precipitation":0.8}}`)), Header: http.Header{}}, nil

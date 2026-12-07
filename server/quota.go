@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"server/internal/weights"
 )
 
 var ErrSearchQuota = errors.New("search resource quota exceeded")
@@ -16,11 +18,11 @@ var ErrGuestHostSearch = errors.New("guest host cannot spend search quota")
 
 // Reserve the worst-case HTTP calls, including retries and Taiwanese pages.
 // Unused reservations are not refunded: provider failures can still be billable.
-// cuisines is cuisineUnion output, already deduplicated, matching SearchNearby's fan-out.
+// cuisines is CuisineUnion output, already deduplicated, matching SearchNearby's fan-out.
 func googleSearchRequestBudget(cuisines []string) int {
 	calls := 2 // nearby plus one retry
 	for _, cuisine := range cuisines {
-		queries := cuisineSearchQueries(cuisine)
+		queries := weights.SearchQueriesFor(cuisine)
 		if len(queries) == 0 {
 			continue
 		}

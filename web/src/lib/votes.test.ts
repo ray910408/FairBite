@@ -40,5 +40,5 @@ test('hasMyVote 分別辨識同店 up 與 veto', () => {
   expect(hasMyVote(votes, 'other', 'r1', 'up')).toBe(false)
 })
 
-// e2e 斷言「否決額度 x/2」字面；額度改動要同步 server/weights.go 與 e2e
+// e2e 斷言「否決額度 x/2」字面；額度改動要同步 server/internal/weights/weights.go 與 e2e
 test('VETO_QUOTA 鏡本為 2', () => expect(VETO_QUOTA).toBe(2))

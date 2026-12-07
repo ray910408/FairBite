@@ -7,6 +7,9 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"server/internal/engine"
+	"server/internal/places"
 )
 
 // ErrMembersChanged：tx 內重讀發現成員條件已放寬（fetch envelope under-fetch），host 需重搜。
@@ -24,7 +27,7 @@ var ErrNotReady = errors.New("guest not ready")
 // 對照 call-time fetchedRadius 收斂半徑：放大代表 fetch envelope under-fetch，回
 // ErrMembersChanged 讓 host 重搜（deferred rollback 留在 lobby）；縮小則就地重濾 found。
 // 成功時就地更新 room.Exploration、room.MealTime、room.CuisineFilter 與 room.AccessibilityMode 並回傳權威成員與存活的 found。
-func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetchedRadius int, fetchedCuisines []string, found []Restaurant) ([]Member, []Restaurant, error) {
+func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetchedRadius int, fetchedCuisines []string, found []places.Restaurant) ([]engine.Member, []places.Restaurant, error) {
 	// handleSearch 已由 assertHostInTx 取得 rooms row lock；TransitionRoom 沿用同一鎖，
 	// 再由 LoadMembersForUpdate 依 user_id 取得 member locks（rooms → members）。
 	if err := checkSearchSnapshot(ctx, tx, room.ID, room.SearchVersion, room.CenterLat, room.CenterLng); err != nil {
@@ -47,7 +50,7 @@ func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetched
 	if len(members) == 0 {
 		return nil, nil, fmt.Errorf("凍結重讀成員: 房間無成員")
 	}
-	if !allGuestsReady(members, room.HostID) {
+	if !engine.AllGuestsReady(members, room.HostID) {
 		return nil, nil, ErrNotReady
 	}
 	// 檢索詞聯集在檢索後、凍結前被改動＝定向檢索 under-fetch（比照半徑放大的 ErrMembersChanged 語意）。
@@ -56,9 +59,9 @@ func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetched
 	// 嚴格禁忌部分不受此閘門限制：DietaryRequires 在 hardExclude 裡無條件生效，
 	// 漏跑素食檢索就是該成員零候選（422 no_candidates），與 cuisine_filter 開關無關。
 	// 但只看「新增」這一個方向：取消嚴格禁忌讓 envelope 變成安全的超集，不是 under-fetch。
-	reloadedTerms := cuisineUnion(members)
+	reloadedTerms := engine.CuisineUnion(members)
 	if !slices.Equal(reloadedTerms, fetchedCuisines) {
-		dietaryDrifted := strictDietaryUnderFetched(reloadedTerms, fetchedCuisines)
+		dietaryDrifted := engine.StrictDietaryUnderFetched(reloadedTerms, fetchedCuisines)
 		if room.CuisineFilter || dietaryDrifted {
 			return nil, nil, ErrMembersChanged
 		}
@@ -76,7 +79,7 @@ func freezeAndLoadMembers(ctx context.Context, tx pgx.Tx, room *RoomRow, fetched
 	if reloadedRadius < fetchedRadius {
 		withinReloadedRadius := found[:0]
 		for _, restaurant := range found {
-			if Haversine(room.CenterLat, room.CenterLng, restaurant.Lat, restaurant.Lng) <= float64(reloadedRadius) {
+			if places.Haversine(room.CenterLat, room.CenterLng, restaurant.Lat, restaurant.Lng) <= float64(reloadedRadius) {
 				withinReloadedRadius = append(withinReloadedRadius, restaurant)
 			}
 		}

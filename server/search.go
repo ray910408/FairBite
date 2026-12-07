@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/engine"
+	"server/internal/places"
 )
 
 // averageMemberRadius：搜尋半徑取全員 max_distance_m 的平均（整數公尺，sum/len 截斷小數）。
@@ -19,7 +22,7 @@ import (
 // 對結果有貢獻，代價是它會超出某些成員的個人上限（距離仍在計分端以軟性權重反映，
 // 見 engine.go distFactor）。
 // 呼叫端保證 members 非空（handleSearch 的 len==0 回 500、freezeAndLoadMembers 回 error）。
-func averageMemberRadius(members []Member) int {
+func averageMemberRadius(members []engine.Member) int {
 	sum := 0
 	for _, member := range members {
 		sum += member.MaxDistanceM
@@ -66,18 +69,18 @@ func memberCuisinesDrifted(ctx context.Context, pool *pgxpool.Pool, roomID strin
 	}
 	// 期間全員退房：聯集變空 ≠ fetched 時刻意回 409（人走了條件確實變了，freeze 同樣會擋）；
 	// 與 memberRadiusGrew 回 false 的不對稱是有意為之。
-	reloaded := cuisineUnion(members)
+	reloaded := engine.CuisineUnion(members)
 	if slices.Equal(reloaded, fetched) {
 		return false, nil
 	}
 	// 閘門拆兩層的理由見 freeze.go——菜系吃 cuisine_filter，嚴格禁忌不吃、且只看新增方向。
 	if !filterEnabled {
-		return strictDietaryUnderFetched(reloaded, fetched), nil
+		return engine.StrictDietaryUnderFetched(reloaded, fetched), nil
 	}
 	return true, nil
 }
 
-func handleSearch(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, places PlacesProvider, weather WeatherProvider, inFlight *sync.Map) {
+func handleSearch(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, places places.PlacesProvider, weather WeatherProvider, inFlight *sync.Map) {
 	// Must finish before the durable 60-second concurrency lease expires.
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
@@ -110,12 +113,12 @@ func handleSearch(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, pl
 		return
 	}
 	// 付費 provider 前先擋 old/direct client；freeze transaction 會再鎖定重查一次競態。
-	if !allGuestsReady(members, room.HostID) {
+	if !engine.AllGuestsReady(members, room.HostID) {
 		jsonError(w, http.StatusConflict, searchNotReadyMessage)
 		return
 	}
 	fetchedRadius := averageMemberRadius(members)
-	fetchedCuisines := cuisineUnion(members)
+	fetchedCuisines := engine.CuisineUnion(members)
 	paidCalls := 0
 	if places.Source() == "google" {
 		paidCalls = googleSearchRequestBudget(fetchedCuisines)
@@ -145,7 +148,7 @@ func handleSearch(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, pl
 	// 天氣與 Places 並行：wx 到凍結才用，不必讓 Places 排在天氣後面。參數在發車前取值，
 	// 仍是 pre-tx 的 room。容量 1：中途提早 return 時沒人收，goroutine 照樣寫得進去就結束；
 	// return 觸發 defer cancel()，在途的天氣請求跟著取消，不會洩漏。
-	wxCh := make(chan *Weather, 1)
+	wxCh := make(chan *engine.Weather, 1)
 	go func(lat, lng float64, at time.Time) {
 		wxCh <- loadWeather(ctx, weather, lat, lng, at)
 	}(room.CenterLat, room.CenterLng, roomEvalTime(room))
@@ -175,7 +178,7 @@ func handleSearch(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, pl
 
 // searchFetch 是 provider（或 30 天快取 fallback）取回並濾過的搜尋結果，供 handleSearch 後段共用。
 type searchFetch struct {
-	found              []Restaurant
+	found              []places.Restaurant
 	degraded           bool
 	closedIDs          []string
 	rejectedIDs        []string
@@ -183,7 +186,7 @@ type searchFetch struct {
 }
 
 // fetchSearchRestaurants 呼叫 provider；失敗時退回 30 天快取，成功時濾掉歇業並去重。ok=false 表示已回應。
-func fetchSearchRestaurants(w http.ResponseWriter, ctx context.Context, pool *pgxpool.Pool, places PlacesProvider, room RoomRow, fetchedRadius int, fetchedCuisines []string) (searchFetch, bool) {
+func fetchSearchRestaurants(w http.ResponseWriter, ctx context.Context, pool *pgxpool.Pool, places places.PlacesProvider, room RoomRow, fetchedRadius int, fetchedCuisines []string) (searchFetch, bool) {
 	// Provider fetch envelope 採 call-time 成員平均距離；tx 內重讀若縮小，會在 Evaluate 前重濾。
 	// 若期間放寬，既有 fetch envelope 只會 under-fetch，不會錯誤納入更遠餐廳（freeze.go 回 409）。
 	searchResult, err := places.SearchNearby(ctx, room.CenterLat, room.CenterLng, fetchedRadius, fetchedCuisines)
@@ -196,7 +199,7 @@ func fetchSearchRestaurants(w http.ResponseWriter, ctx context.Context, pool *pg
 	// 死路：前者要叫人重試，後者才要叫人放寬。菜系檢索失敗只少了補召回（spec §7 容忍不
 	// 降級），刻意不進這個欄位——否則前端會為一個可容忍的失敗改口。兩條 422 都要帶，
 	// 檢索掛掉時「附近沒餐廳」同樣可能只是結果不完整。降級路徑的 searchResult 是零值。
-	unfulfilledDietary := nonNilKinds(strictDietaryTerms(searchResult.UnfulfilledTerms))
+	unfulfilledDietary := nonNilKinds(engine.StrictDietaryTerms(searchResult.UnfulfilledTerms))
 	if err != nil {
 		log.Printf("places provider failed, falling back to cache: %v", err)
 		// provider 內已重試一次（spec §8）；此處 fallback 30 天內快取
@@ -250,7 +253,7 @@ func fetchSearchRestaurants(w http.ResponseWriter, ctx context.Context, pool *pg
 }
 
 // cacheSearchRestaurants 以獨立交易寫入餐廳快取並 commit，回傳帶 DB uuid 的 found。回 false 表示已回應。
-func cacheSearchRestaurants(w http.ResponseWriter, ctx context.Context, pool *pgxpool.Pool, places PlacesProvider, fetched searchFetch) ([]Restaurant, bool) {
+func cacheSearchRestaurants(w http.ResponseWriter, ctx context.Context, pool *pgxpool.Pool, places places.PlacesProvider, fetched searchFetch) ([]places.Restaurant, bool) {
 	found := fetched.found
 	// 快取寫入獨立交易先 commit：即使零候選 rollback，真 API 的呼叫成果仍留作快取。
 	// fallback 的 found 已含 DB uuid 且本來就出自快取，因此跳過重寫。
@@ -313,19 +316,19 @@ func respondNoRestaurants(w http.ResponseWriter, ctx context.Context, pool *pgxp
 
 // freezeSearchCandidates 在凍結交易內重驗房主、重讀成員、評分並寫入候選與曝光後 commit。
 // ok=false 表示已回應（含 no_candidates 422）。
-func freezeSearchCandidates(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, room RoomRow, fetchedRadius int, fetchedCuisines []string, fetched searchFetch, wx *Weather) (EngineResult, bool) {
+func freezeSearchCandidates(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, room RoomRow, fetchedRadius int, fetchedCuisines []string, fetched searchFetch, wx *engine.Weather) (engine.EngineResult, bool) {
 	ctx := r.Context()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	defer tx.Rollback(ctx)
 	// Provider call 期間可能發生房主繼任；先在 room lock 下重驗權限，避免向前房主洩漏 readiness。
 	// 唯一成員同期退房、房間被刪則是 ErrRoomNotFound → 404。
 	if err := assertHostInTx(ctx, tx, room.ID, UserID(r)); err != nil {
 		roomError(w, err, "聚餐狀態已變更")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	members, found, err := freezeAndLoadMembers(ctx, tx, &room, fetchedRadius, fetchedCuisines, fetched.found)
 	if err != nil {
@@ -341,25 +344,25 @@ func freezeSearchCandidates(w http.ResponseWriter, r *http.Request, pool *pgxpoo
 		default:
 			serverError(w, err, "資料庫錯誤，請稍後再試")
 		}
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	recency, err := LoadRecency(ctx, tx, memberIDs(members), restaurantIDs(found))
 	if err != nil {
 		serverError(w, err, "讀取同席紀錄失敗")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	exposure, err := LoadExposure(ctx, tx, memberIDs(members), restaurantIDs(found))
 	if err != nil {
 		serverError(w, err, "讀取曝光統計失敗")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	satisfaction, err := LoadSatisfaction(ctx, tx, memberIDs(members))
 	if err != nil {
 		serverError(w, err, "讀取滿足度失敗")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	evalAt, departNow := roomEvalMoment(room)
-	result := Evaluate(EngineInput{Restaurants: found, Members: members,
+	result := engine.Evaluate(engine.EngineInput{Restaurants: found, Members: members,
 		Now: evalAt, DepartNow: departNow, CenterLat: room.CenterLat, CenterLng: room.CenterLng,
 		Weather: wx, Recency: recency, Exposure: exposure, Satisfaction: satisfaction,
 		Exploration: room.Exploration, CuisineFilter: room.CuisineFilter, AccessibilityMode: room.AccessibilityMode})
@@ -379,7 +382,7 @@ func freezeSearchCandidates(w http.ResponseWriter, r *http.Request, pool *pgxpoo
 			"error": "no_candidates", "excluded": ex, "excluded_by": byKind, "degraded": fetched.degraded,
 			"unfulfilled_dietary_terms": fetched.unfulfilledDietary,
 		})
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	keptIDs := make([]string, len(result.Kept))
 	exposureCounted := make(map[string]bool, len(result.Kept))
@@ -389,16 +392,16 @@ func freezeSearchCandidates(w http.ResponseWriter, r *http.Request, pool *pgxpoo
 	}
 	if err := ReplaceCandidates(ctx, tx, room.ID, result, exposureCounted); err != nil {
 		serverError(w, err, "寫入候選失敗")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	// 順序不變式：LoadExposure → Evaluate → RecordExposure，避免本次 +1 汙染新店判定。
 	if err := RecordExposure(ctx, tx, memberIDs(members), keptIDs); err != nil {
 		serverError(w, err, "寫入曝光統計失敗")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	if err := tx.Commit(ctx); err != nil {
 		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return EngineResult{}, false
+		return engine.EngineResult{}, false
 	}
 	return result, true
 }

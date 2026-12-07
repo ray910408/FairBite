@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"server/internal/places"
 )
 
 func leaveTestPool(t *testing.T) (*pgxpool.Pool, context.Context) {
@@ -510,19 +512,19 @@ type hostLeavingProvider struct {
 	pool       *pgxpool.Pool
 	roomID     string
 	uid        string
-	inner      PlacesProvider
+	inner      places.PlacesProvider
 	afterLeave func(context.Context) error
 }
 
 func (p hostLeavingProvider) Source() string { return "mock" }
 
-func (p hostLeavingProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (PlacesSearchResult, error) {
+func (p hostLeavingProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (places.PlacesSearchResult, error) {
 	if err := leaveOneRoom(ctx, p.pool, failingWeather{}, p.roomID, p.uid); err != nil {
-		return PlacesSearchResult{}, err
+		return places.PlacesSearchResult{}, err
 	}
 	if p.afterLeave != nil {
 		if err := p.afterLeave(ctx); err != nil {
-			return PlacesSearchResult{}, err
+			return places.PlacesSearchResult{}, err
 		}
 	}
 	return p.inner.SearchNearby(ctx, lat, lng, radiusM, cuisines)
@@ -563,7 +565,7 @@ func TestSearchAfterHostLeaveMidFlight(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			provider := hostLeavingProvider{pool: pool, roomID: roomID, uid: host, inner: NewMockProvider()}
+			provider := hostLeavingProvider{pool: pool, roomID: roomID, uid: host, inner: places.NewMockProvider()}
 			if tc.unreadyGuest {
 				provider.afterLeave = func(ctx context.Context) error {
 					_, err := pool.Exec(ctx, `update room_members set ready=false where room_id=$1 and user_id=$2`, roomID, memberC)
@@ -589,18 +591,18 @@ func TestSearchAfterHostLeaveMidFlight(t *testing.T) {
 type pausedSearchProvider struct {
 	started chan<- struct{}
 	release <-chan struct{}
-	inner   PlacesProvider
+	inner   places.PlacesProvider
 }
 
 func (p pausedSearchProvider) Source() string { return "mock" }
 
-func (p pausedSearchProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (PlacesSearchResult, error) {
+func (p pausedSearchProvider) SearchNearby(ctx context.Context, lat, lng float64, radiusM int, cuisines []string) (places.PlacesSearchResult, error) {
 	close(p.started)
 	select {
 	case <-p.release:
 		return p.inner.SearchNearby(ctx, lat, lng, radiusM, cuisines)
 	case <-ctx.Done():
-		return PlacesSearchResult{}, ctx.Err()
+		return places.PlacesSearchResult{}, ctx.Err()
 	}
 }
 
@@ -645,7 +647,7 @@ func TestSearchHostValidationHoldsRoomLockThroughTransition(t *testing.T) {
 	providerStarted := make(chan struct{})
 	releaseProvider := make(chan struct{})
 	h := newTestAppWithProvider(t, pool, pausedSearchProvider{
-		started: providerStarted, release: releaseProvider, inner: NewMockProvider(),
+		started: providerStarted, release: releaseProvider, inner: places.NewMockProvider(),
 	})
 	token := signHS256(t, "test-secret-test-secret-test-secret!", host)
 	done := make(chan *httptest.ResponseRecorder, 1)
