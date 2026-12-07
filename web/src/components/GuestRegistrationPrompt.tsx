@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom'
 import { useState } from 'react'
 
+// 匯出給測試組 localStorage key；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
+// eslint-disable-next-line react/only-export-components
 export function guestRegistrationDismissKey(userId: string) {
   return `guest-registration-dismissed:${userId}`
 }

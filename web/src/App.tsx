@@ -11,7 +11,7 @@ import HistoryPage from './pages/HistoryPage'
 import RoomPage from './pages/RoomPage'
 import JoinPage from './pages/JoinPage'
 
-export function useSession() {
+function useSession() {
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   useEffect(() => {

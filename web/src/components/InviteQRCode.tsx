@@ -4,6 +4,8 @@ import { buildInviteUrl } from '../lib/invite'
 
 type CopyState = 'idle' | 'copied' | 'error'
 
+// 匯出給單元測試直接測的純函式；代價只是改這個檔時 dev 的 fast refresh 改成整頁重載
+// eslint-disable-next-line react/only-export-components
 export async function copyInviteLink(url: string, clipboard: Pick<Clipboard, 'writeText'> = navigator.clipboard): Promise<CopyState> {
   try {
     await clipboard.writeText(url)
@@ -13,7 +15,8 @@ export async function copyInviteLink(url: string, clipboard: Pick<Clipboard, 'wr
   }
 }
 
-// 手機的系統分享面板一鍵丟 LINE；使用者取消不算失敗，其他失敗退回複製
+// 手機的系統分享面板一鍵丟 LINE；使用者取消不算失敗，其他失敗退回複製（同上，匯出給單元測試）
+// eslint-disable-next-line react/only-export-components
 export async function shareInviteLink(url: string, code: string,
   share: Navigator['share'] = data => navigator.share(data),
   clipboard?: Pick<Clipboard, 'writeText'>): Promise<CopyState> {

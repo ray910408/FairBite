@@ -37,6 +37,8 @@ export default function ConditionsForm({ me, isHost, searchVersion, disabled = f
   useEffect(() => {
     setForm(me)
     savedRef.current = me
+    // 表單是本地草稿、以本分頁的寫入為準：只在換房／換成員時整份重設，ready 另由下一個 effect 同步
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me.room_id, me.user_id])
 
   // 同成員多分頁：ready 是權威房態（Realtime 收斂）——另一分頁按下準備後，

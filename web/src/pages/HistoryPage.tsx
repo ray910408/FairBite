@@ -16,6 +16,9 @@ type LoadState =
   | { phase: 'error' }
   | { phase: 'ready'; rows: FootprintRow[]; total: number }
 
+// 模組層常數：非 ready 時 useMemo 的依賴才不會每次 render 都換新陣列
+const NO_ROWS: FootprintRow[] = []
+
 export default function HistoryPage() {
   const [state, setState] = useState<LoadState>({ phase: 'loading' })
   // 未評列補評 chip 的展開狀態（一次一列，design review D4）
@@ -45,6 +48,8 @@ export default function HistoryPage() {
 
   useEffect(() => {
     void load()
+    // requestGen 是請求世代計數器、不是 DOM ref：cleanup 讀到最新值正是要的行為
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     return () => { requestGen.current++ } // unmount 作廢 in-flight 回應
   }, [load])
 
@@ -58,7 +63,7 @@ export default function HistoryPage() {
     requestAnimationFrame(() => li?.focus())
   }, [])
 
-  const rows = state.phase === 'ready' ? state.rows : []
+  const rows = state.phase === 'ready' ? state.rows : NO_ROWS
   const total = state.phase === 'ready' ? state.total : 0
   const summary = useMemo(() => summarize(rows, total), [rows, total])
   const ratings = useMemo(() => trendRatings(rows), [rows])
