@@ -197,24 +197,26 @@ func roomError(w http.ResponseWriter, err error, conflictMsg string) {
 	writeError(w, err, conflictMsg)
 }
 
-// loadMemberRoom：任一成員可用的操作（vote）用這個；房主限定仍走 loadHostRoom
-func loadMemberRoom(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) (RoomRow, bool) {
-	room, ok := loadRoomFromRequest(w, r, pool)
+// 交易前只需確認成員與搜尋批次。castVote 在鎖內再次確認成員資格。
+func votePreflight(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) (string, int64, bool) {
+	roomID, ok := roomIDFromPath(w, r)
 	if !ok {
-		return room, false
+		return "", 0, false
 	}
-	var isMember bool
-	if err := pool.QueryRow(r.Context(),
-		`select exists (select 1 from room_members where room_id = $1 and user_id = $2)`,
-		room.ID, UserID(r)).Scan(&isMember); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return room, false
+	var member bool
+	var version int64
+	err := pool.QueryRow(r.Context(), `select search_version,
+		exists(select 1 from room_members where room_id=$1 and user_id=$2)
+		from rooms where id=$1`, roomID, UserID(r)).Scan(&version, &member)
+	if err != nil {
+		roomError(w, roomRowErr(err), "聚餐狀態已變更")
+		return "", 0, false
 	}
-	if !isMember {
+	if !member {
 		jsonError(w, http.StatusForbidden, "你不是這場聚餐的成員")
-		return room, false
+		return "", 0, false
 	}
-	return room, true
+	return roomID, version, true
 }
 
 func startVotingFromStatus(current string) string {
@@ -360,7 +362,7 @@ func decodeVoteCommand(w http.ResponseWriter, r *http.Request) (VoteCommand, boo
 
 func writeVoteError(w http.ResponseWriter, err error) {
 	switch {
-	// 僅在 loadMemberRoom 檢查後、投票交易取鎖前被退房的競態窗內可達；覆蓋率看不到，勿誤刪
+	// 僅在 votePreflight 檢查後、投票交易取鎖前被退房的競態窗內可達；覆蓋率看不到，勿誤刪
 	case errors.Is(err, ErrNotMember):
 		jsonError(w, http.StatusForbidden, "你不是這場聚餐的成員")
 	case errors.Is(err, ErrNotCandidate):
@@ -378,17 +380,17 @@ func writeVoteError(w http.ResponseWriter, err error) {
 //	POST /vote {restaurant_id, kind: up|veto, op: cast|retract}
 //	     │ 單一交易
 //	     ▼
-//	TransitionRoom(voting→voting) ─ 條件鎖：驗階段 + room row lock
+//	UPDATE … RETURNING ─ 條件鎖：驗階段 + room row lock
 //	     │                           （序列化同房投票；draw 後回 409 — D2 防線）
-//	     ├─ castVote：候選驗證+互斥+限額+冪等（vote.go）
-//	     └─ inline rescore（其餘資料 tx 內讀；pre-tx room 設定由 guard_room_columns 凍結）→ ReplaceCandidates → commit
+//	     ├─ castVote：成員與候選驗證+限額+冪等（vote.go）
+//	     └─ inline rescore（同交易讀取）→ updateScores → commit
 func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weather WeatherProvider) {
 	ctx := r.Context()
-	room, ok := loadMemberRoom(w, r, pool)
+	roomID, expectedSearchVersion, ok := votePreflight(w, r, pool)
 	if !ok {
 		return
 	}
-	expectedSearchVersion := room.SearchVersion
+
 	req, ok := decodeVoteCommand(w, r)
 	if !ok {
 		return
@@ -399,14 +401,11 @@ func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// 刻意的 no-op UPDATE：同時取得 rooms row lock 並檢查階段，勿最佳化移除。
-	if err := TransitionRoom(ctx, tx, room.ID, statusVoting, statusVoting); err != nil {
-		roomError(w, err, "聚餐不在投票階段")
-		return
-	}
-	room, err = LoadRoom(ctx, tx, room.ID)
+	// 同一條件 UPDATE 取得房間鎖與鎖後快照，避免第二趟 SELECT。
+	room, err := scanRoom(tx.QueryRow(ctx,
+		`update rooms set status=$2 where id=$1 and status=$2 returning `+roomColumns, roomID, statusVoting))
 	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
+		roomError(w, err, "聚餐不在投票階段")
 		return
 	}
 	if room.SearchVersion != expectedSearchVersion {

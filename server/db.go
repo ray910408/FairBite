@@ -79,6 +79,10 @@ func loadMembers(ctx context.Context, q querier, roomID, query string) ([]engine
 	if err != nil {
 		return nil, err
 	}
+	return scanMembers(rows)
+}
+
+func scanMembers(rows pgx.Rows) ([]engine.Member, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (engine.Member, error) {
 		var m engine.Member
 		var cuisines, dietary []byte
@@ -106,17 +110,22 @@ func memberIDs(ms []engine.Member) []string {
 }
 
 func LoadVotes(ctx context.Context, q querier, roomID string) (map[string]engine.VoteInfo, error) {
-	rows, err := q.Query(ctx,
-		`select v.restaurant_id, v.kind, coalesce(nullif(p.display_name, ''), '成員')
-		 from votes v join profiles p on p.id = v.user_id
-		 where v.room_id = $1
-		 order by v.created_at`, roomID)
+	rows, err := q.Query(ctx, loadVotesSQL, roomID)
 	if err != nil {
 		return nil, err
 	}
+	return scanVotes(rows)
+}
+
+const loadVotesSQL = `select v.restaurant_id, v.kind, coalesce(nullif(p.display_name, ''), '成員')
+		 from votes v join profiles p on p.id = v.user_id
+		 where v.room_id = $1
+		 order by v.created_at`
+
+func scanVotes(rows pgx.Rows) (map[string]engine.VoteInfo, error) {
 	out := map[string]engine.VoteInfo{}
 	var rid, kind, name string
-	_, err = pgx.ForEachRow(rows, []any{&rid, &kind, &name}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&rid, &kind, &name}, func() error {
 		v := out[rid]
 		if kind == "up" {
 			v.Ups++
@@ -131,7 +140,14 @@ func LoadVotes(ctx context.Context, q querier, roomID string) (map[string]engine
 
 // LoadRecency：每位成員對每家餐廳取「最近一次同席」，分 14 天內 / 15–30 天兩桶（spec §5 近期去過）
 func LoadRecency(ctx context.Context, q querier, memberIDs, restaurantIDs []string) (map[string]engine.RecencyCount, error) {
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, loadRecencySQL, memberIDs, restaurantIDs)
+	if err != nil {
+		return nil, err
+	}
+	return scanRecency(rows)
+}
+
+const loadRecencySQL = `
 		select restaurant_id,
 		       count(*) filter (where last_at > now() - interval '14 days'),
 		       count(*) filter (where last_at <= now() - interval '14 days')
@@ -141,14 +157,13 @@ func LoadRecency(ctx context.Context, q querier, memberIDs, restaurantIDs []stri
 			where user_id = any($1::uuid[]) and restaurant_id = any($2::uuid[])
 			  and decided_at > now() - interval '30 days'
 			group by 1, 2
-		) t group by 1`, memberIDs, restaurantIDs)
-	if err != nil {
-		return nil, err
-	}
+		) t group by 1`
+
+func scanRecency(rows pgx.Rows) (map[string]engine.RecencyCount, error) {
 	out := map[string]engine.RecencyCount{}
 	var rid string
 	var c engine.RecencyCount
-	_, err = pgx.ForEachRow(rows, []any{&rid, &c.Fresh, &c.Fading}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&rid, &c.Fresh, &c.Fading}, func() error {
 		out[rid] = c
 		return nil
 	})
@@ -159,18 +174,24 @@ func LoadRecency(ctx context.Context, q querier, memberIDs, restaurantIDs []stri
 // handleSearch 必須在 RecordExposure 之前呼叫，否則本次搜尋的 +1
 // 會讓「全員 recommended_count = 0」的新店判定永遠不成立。
 func LoadExposure(ctx context.Context, q querier, memberIDs, restaurantIDs []string) (map[string]engine.ExposureCount, error) {
-	rows, err := q.Query(ctx, `
-		select restaurant_id, sum(recommended_count)::int, sum(chosen_count)::int
-		from exposure_stats
-		where user_id = any($1::uuid[]) and restaurant_id = any($2::uuid[])
-		group by 1`, memberIDs, restaurantIDs)
+	rows, err := q.Query(ctx, loadExposureSQL, memberIDs, restaurantIDs)
 	if err != nil {
 		return nil, err
 	}
+	return scanExposure(rows)
+}
+
+const loadExposureSQL = `
+		select restaurant_id, sum(recommended_count)::int, sum(chosen_count)::int
+		from exposure_stats
+		where user_id = any($1::uuid[]) and restaurant_id = any($2::uuid[])
+		group by 1`
+
+func scanExposure(rows pgx.Rows) (map[string]engine.ExposureCount, error) {
 	out := map[string]engine.ExposureCount{}
 	var rid string
 	var c engine.ExposureCount
-	_, err = pgx.ForEachRow(rows, []any{&rid, &c.Recommended, &c.Chosen}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&rid, &c.Recommended, &c.Chosen}, func() error {
 		out[rid] = c
 		return nil
 	})
@@ -232,25 +253,29 @@ func RecordDecision(ctx context.Context, tx pgx.Tx, roomID string, members []eng
 
 // LoadSatisfaction：每位成員取最近 EMASampleWindow 筆樣本（rating 優先、否則 pref_hit），
 // 由舊到新折入 EMA。兩者皆缺的歷史列（0009 之前的資料）跳過。
-// ponytail: window 掃無專屬索引（dining_history_recency 中段的 restaurant_id 用不上排序）；
-// 個人量級夠用，量大加 (user_id, decided_at desc) 索引
 func LoadSatisfaction(ctx context.Context, q querier, memberIDs []string) (map[string]float64, error) {
-	// decided_at 可能同值；window 選樣本與 EMA 折入皆以 id 作穩定 tie-break。
-	rows, err := q.Query(ctx, `
-		select user_id, sample::float8 from (
-			select user_id,
-			       id,
-			       coalesce((rating - 1) / 4.0, pref_hit) as sample,
-			       decided_at,
-			       row_number() over (partition by user_id order by decided_at desc, id desc) as rn
-			from dining_history
-			where user_id = any($1::uuid[])
-			  and (rating is not null or pref_hit is not null)
-		) t where rn <= $2
-		order by user_id, decided_at, id`, memberIDs, weights.EMASampleWindow)
+	// decided_at 可能同值；LATERAL 選樣本與 EMA 折入皆以 id 作穩定 tie-break。
+	rows, err := q.Query(ctx, loadSatisfactionSQL, memberIDs, weights.EMASampleWindow)
 	if err != nil {
 		return nil, err
 	}
+	return scanSatisfaction(rows)
+}
+
+// 0022 的 (user_id, decided_at DESC) 讓每位成員取滿樣本即可停下。
+// DISTINCT 與原先 ANY 一樣避免重複使用者，最後由舊至新折入 EMA。
+const loadSatisfactionSQL = `
+		select u.user_id, sample::float8
+		from (select distinct unnest($1::uuid[]) as user_id) u
+		cross join lateral (
+		  select id, decided_at, coalesce((rating - 1) / 4.0, pref_hit) as sample
+		  from dining_history h
+		  where h.user_id = u.user_id and (rating is not null or pref_hit is not null)
+		  order by decided_at desc, id desc limit $2
+		) t
+		order by u.user_id, t.decided_at, t.id`
+
+func scanSatisfaction(rows pgx.Rows) (map[string]float64, error) {
 	samples := map[string][]float64{}
 	var uid string
 	var s float64
@@ -327,18 +352,25 @@ func StaleOutRestaurants(ctx context.Context, q querier, placeIDs []string) erro
 // LoadCachedRestaurants：快取 fallback（spec §8）。只取 30 天內（快取條款：fetched_at 為準）。
 // excludeMock = 只接受 Google 出身的快取，故用正面表列 source = 'google'：
 // 第三個 provider 進來時「不是 mock」不等於「是 google」。
-// ponytail: 全量掃 + Go 端 haversine 過濾；快取量級小，夠用，量大再改 SQL bounding box
+// 先用包住搜尋圓的矩形做粗篩，精確邊界仍由 Haversine 決定。
 func LoadCachedRestaurants(ctx context.Context, q querier, lat, lng float64, radiusM int, excludeMock bool) ([]places.Restaurant, error) {
 	query := `
 		select id, place_id, name, primary_type, cuisine_tags, price_level, lat, lng, address, opening_hours, coalesce(rating, 0),
 		       coalesce(time_zone, ''), wheelchair_entrance
-		from restaurants where fetched_at > now() - interval '30 days'`
+		from restaurants where fetched_at > now() - interval '30 days'
+		  and lat between $1 and $2`
+	bounds := places.SearchBounds(lat, lng, radiusM)
+	if bounds.West > bounds.East {
+		query += ` and (lng >= $3 or lng <= $4)`
+	} else {
+		query += ` and lng between $3 and $4`
+	}
 	if excludeMock {
 		query += ` and source = 'google'`
 	}
 	// Deterministic order pins exposure upsert lock order, matching the fresh-path sort.
 	query += ` order by place_id`
-	rows, err := q.Query(ctx, query)
+	rows, err := q.Query(ctx, query, bounds.South, bounds.North, bounds.West, bounds.East)
 	if err != nil {
 		return nil, err
 	}
@@ -367,13 +399,9 @@ func LoadCachedRestaurants(ctx context.Context, q querier, lat, lng float64, rad
 	return out, rows.Err()
 }
 
-// 整批一趟送出：每票都會重寫全房候選，逐列 Exec 是 N 趟循序 DB 往返，直接拖慢投票同步。
-// 任一句失敗 Close 都回傳該錯誤，交易照常由呼叫端 rollback
+// 只有新一輪搜尋才替換整組候選。既有批次的重算走 updateScores。
 func ReplaceCandidates(ctx context.Context, tx pgx.Tx, roomID string, res engine.EngineResult, exposureCounted map[string]bool) error {
 	b := &pgx.Batch{}
-	// 要刪掉該房全部舊列，不能改成 upsert 或只刪過期列：web 不訂 room_candidates（useRoom.ts），
-	// 這句刪除觸發的 signal_room_delete（rooms 遞增 delete_version）才讓成員知道候選變了。重算重寫
-	// 的是同一組店，只刪過期列會刪到 0 列、不發訊號；pending.go 確認時得主失效的分支只靠這個訊號
 	b.Queue(`delete from room_candidates where room_id = $1`, roomID)
 	for _, c := range res.Kept {
 		trace, err := json.Marshal(c.Trace)
@@ -399,23 +427,6 @@ func ReplaceCandidates(ctx context.Context, tx pgx.Tx, roomID string, res engine
 	return tx.SendBatch(ctx, b).Close()
 }
 
-// LoadPersistentExclusions：本批排除與初選落選——兩者都是重算的輸入，不是重算的產物
-func LoadPersistentExclusions(ctx context.Context, q querier, roomID string) (batch, shortlist map[string]bool, err error) {
-	rows, err := q.Query(ctx, `select restaurant_id, batch_excluded, shortlist_excluded from room_candidates
-		where room_id = $1 and (batch_excluded or shortlist_excluded)`, roomID)
-	if err != nil {
-		return nil, nil, err
-	}
-	batch, shortlist = map[string]bool{}, map[string]bool{}
-	var id string
-	var b, s bool
-	_, err = pgx.ForEachRow(rows, []any{&id, &b, &s}, func() error {
-		batch[id], shortlist[id] = b, s
-		return nil
-	})
-	return batch, shortlist, err
-}
-
 func TransitionRoom(ctx context.Context, tx pgx.Tx, roomID, from, to string) error {
 	tag, err := tx.Exec(ctx,
 		`update rooms set status = $3 where id = $1 and status = $2`, roomID, from, to)
@@ -430,34 +441,49 @@ func TransitionRoom(ctx context.Context, tx pgx.Tx, roomID, from, to string) err
 
 // LoadRoomRestaurants 取回該房搜尋時的完整餐廳集合（含被排除者）及 search 曝光旗標— 抽選前權威重算用
 func LoadRoomRestaurants(ctx context.Context, q querier, roomID string) ([]places.Restaurant, map[string]bool, error) {
-	rows, err := q.Query(ctx, `
-		select r.id, r.place_id, r.name, r.cuisine_tags, r.price_level,
-		       r.lat, r.lng, r.address, r.opening_hours, coalesce(r.rating, 0), rc.exposure_counted, rc.query_matches,
-		       coalesce(r.time_zone, ''), r.wheelchair_entrance
-		from room_candidates rc join restaurants r on r.id = rc.restaurant_id
-		where rc.room_id = $1 order by rc.restaurant_id`, roomID)
+	rows, err := q.Query(ctx, loadRestaurantsSQL, roomID)
 	if err != nil {
 		return nil, nil, err
 	}
-	exposureCounted := map[string]bool{}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (places.Restaurant, error) {
+	var in engine.EngineInput
+	rs, err := scanRestaurants(rows, &in)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rs, in.ExposureCounted, nil
+}
+
+const loadRestaurantsSQL = `
+		select r.id, r.place_id, r.name, r.cuisine_tags, r.price_level,
+		       r.lat, r.lng, r.address, r.opening_hours, coalesce(r.rating, 0), rc.exposure_counted, rc.query_matches,
+		       coalesce(r.time_zone, ''), r.wheelchair_entrance, rc.batch_excluded, rc.shortlist_excluded
+		from room_candidates rc join restaurants r on r.id = rc.restaurant_id
+		where rc.room_id = $1 order by rc.restaurant_id`
+
+func scanRestaurants(rows pgx.Rows, in *engine.EngineInput) ([]places.Restaurant, error) {
+	in.ExposureCounted = map[string]bool{}
+	in.BatchExcluded = map[string]bool{}
+	in.ShortlistExcluded = map[string]bool{}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (places.Restaurant, error) {
 		var r places.Restaurant
 		var tags, hours []byte
-		var counted bool
+		var counted, batch, shortlist bool
 		if err := row.Scan(&r.ID, &r.PlaceID, &r.Name, &tags, &r.PriceLevel,
-			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &counted, &r.QueryMatches, &r.TimeZone, &r.WheelchairEntrance); err != nil {
+			&r.Lat, &r.Lng, &r.Address, &hours, &r.Rating, &counted, &r.QueryMatches, &r.TimeZone, &r.WheelchairEntrance, &batch, &shortlist); err != nil {
 			return r, err
 		}
 		if err := unmarshalRestaurantJSON(&r, tags, hours); err != nil {
 			return r, err
 		}
-		exposureCounted[r.ID] = counted
+		in.ExposureCounted[r.ID] = counted
+		if batch {
+			in.BatchExcluded[r.ID] = true
+		}
+		if shortlist {
+			in.ShortlistExcluded[r.ID] = true
+		}
 		return r, nil
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return out, exposureCounted, nil
 }
 
 func unmarshalRestaurantJSON(r *places.Restaurant, tags, hours []byte) error {
