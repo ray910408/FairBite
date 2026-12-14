@@ -11,11 +11,21 @@ import { VETO_QUOTA, applyVoteMirror, hasMyVote, myVetoCount, upCounts, voteCoun
 
 const LOBBY_POLL_MS = 5_000
 
-const ROOM_SELECT_COLUMNS =
-  'id, code, host_id, status, exploration, meal_time, cuisine_filter, accessibility_mode, draw_version, search_version, has_location'
+type RoomSnapshot = {
+  room: Room
+  members: MemberRow[]
+  candidates: CandidateRow[]
+  draw: DrawRow | null
+  votes: VoteRow[]
+  locationVotes: LocationVoteRow[]
+  shortlistVotes: ShortlistVoteRow[]
+  shortlistPicks: ShortlistPickRow[]
+}
 
-const CANDIDATE_SELECT_COLUMNS =
-  '*, restaurants(name, address, lat, lng, place_id, source, rating, price_level, cuisine_tags, wheelchair_entrance)'
+const emptySnapshot = {
+  room: null, members: [], candidates: [], draw: null, votes: [],
+  locationVotes: [], shortlistVotes: [], shortlistPicks: [],
+}
 
 function roomRealtimeTables(roomId: string) {
   return [
@@ -27,20 +37,6 @@ function roomRealtimeTables(roomId: string) {
     { table: 'shortlist_votes', filter: `room_id=eq.${roomId}` },
     { table: 'shortlist_picks', filter: `room_id=eq.${roomId}` },
   ]
-}
-
-async function fetchRoomBundle(roomId: string) {
-  return Promise.all([
-    // 欄位得寫明：select('*') 會展開成全欄位，撞上 0015 的欄級 grant（center_* 只給 service role）
-    supabase.from('rooms').select(ROOM_SELECT_COLUMNS).eq('id', roomId).single(),
-    supabase.from('room_members').select('*, profiles(display_name)').eq('room_id', roomId),
-    supabase.from('room_candidates').select(CANDIDATE_SELECT_COLUMNS).eq('room_id', roomId).order('restaurant_id'),
-    supabase.from('draws').select('*').eq('room_id', roomId).order('version', { ascending: false }).limit(1).maybeSingle(),
-    supabase.from('votes').select('*').eq('room_id', roomId),
-    supabase.from('location_change_votes').select('*').eq('room_id', roomId),
-    supabase.from('shortlist_votes').select('*').eq('room_id', roomId),
-    supabase.from('shortlist_picks').select('*').eq('room_id', roomId),
-  ])
 }
 
 async function runLockedMutation(
@@ -72,7 +68,24 @@ function useRoomRealtime(
     void getUid()
       .then(uid => { if (live) setMyUserId(uid ?? '') })
       .catch(() => { if (live) setMyUserId('') })
-    const refetchQuietly = () => { void refetch().catch(() => undefined) }
+    // 只合併背景事件。手動 refetch 仍能立即取代慢請求，動作按鈕要等最新一輪。
+    let loading = false
+    let dirty = false
+    const refetchQuietly = () => {
+      if (!live) return
+      if (loading) {
+        dirty = true
+        return
+      }
+      loading = true
+      void refetch().catch(() => undefined).finally(() => {
+        loading = false
+        if (dirty && live) {
+          dirty = false
+          refetchQuietly()
+        }
+      })
+    }
     refetchQuietly()
     let coveredCommit: string | undefined
     const onChange = ({ commit_timestamp: commit }: { commit_timestamp?: string }) => {
@@ -117,10 +130,6 @@ function useLobbyPolling(status: Room['status'] | undefined, refetch: () => Prom
   }, [status, refetch])
 }
 
-function applyIfOk<T>(result: { data: T | null; error: unknown }, setter: (value: T) => void, fallback: T) {
-  if (!result.error) setter(result.data ?? fallback)
-}
-
 export function useRoom(roomId: string) {
   const [room, setRoom] = useState<Room | null>(null)
   const [members, setMembers] = useState<MemberRow[]>([])
@@ -141,21 +150,24 @@ export function useRoom(roomId: string) {
   const pickInFlight = useRef(false)
 
   const loadRoom = useCallback(async (gen: number): Promise<boolean> => {
-    const [r, m, c, d, v, lv, sv, sp] = await fetchRoomBundle(roomId)
+    // 半開連線也必須釋放背景佇列，讓最後一個事件有機會補抓。
+    const { data, error } = await supabase.rpc('room_snapshot', { p_room_id: roomId })
+      .abortSignal(AbortSignal.timeout(15_000))
     if (gen !== refetchGen.current) return false
-    const state = classifyRoomLoad(r.data, r.error)
-    const siblingError = [m, c, d, v, lv, sv, sp].some(x => x.error)
+    const state = classifyRoomLoad(data, error)
     setNotFound(state === 'not-found')
-    setLoadError(state === 'error' || siblingError)
-    if (r.data) setRoom(r.data)
-    else if (state === 'not-found') setRoom(null)
-    applyIfOk(m, setMembers, [])
-    applyIfOk(c, setCandidates, [])
-    applyIfOk(d, setDraw, null)
-    applyIfOk(v, setVotes, [])
-    applyIfOk(lv, setLocationVotes, [])
-    applyIfOk(sv, setShortlistVotes, [])
-    applyIfOk(sp, setShortlistPicks, [])
+    setLoadError(state === 'error')
+    if (state === 'error') return true
+    // PostgREST 的 jsonb 回傳型別只有 Json，欄位合約由 room_snapshot_test.sql 驗證。
+    const snapshot = (data as RoomSnapshot | null) ?? emptySnapshot
+    setRoom(snapshot.room)
+    setMembers(snapshot.members)
+    setCandidates(snapshot.candidates)
+    setDraw(snapshot.draw)
+    setVotes(snapshot.votes)
+    setLocationVotes(snapshot.locationVotes)
+    setShortlistVotes(snapshot.shortlistVotes)
+    setShortlistPicks(snapshot.shortlistPicks)
     return true
   }, [roomId])
 

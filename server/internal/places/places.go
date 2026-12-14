@@ -126,8 +126,34 @@ type PlacesProvider interface {
 	Source() string
 }
 
+const earthRadiusM = 6371000.0
+
+type Bounds struct {
+	South, North, West, East float64
+}
+
+// SearchBounds returns a conservative spherical envelope. West > East crosses
+// the date line. A cap touching either pole covers every longitude.
+func SearchBounds(lat, lng float64, radiusM int) Bounds {
+	const rad = math.Pi / 180
+	angle := float64(max(radiusM, 0))/earthRadiusM + 1e-12
+	b := Bounds{max(-90, lat-angle/rad), min(90, lat+angle/rad), -180, 180}
+	if b.South <= -90 || b.North >= 90 {
+		return b
+	}
+	delta := math.Asin(min(1, math.Sin(angle)/math.Cos(lat*rad))) / rad
+	b.West, b.East = lng-delta, lng+delta
+	if b.West < -180 {
+		b.West += 360
+	}
+	if b.East > 180 {
+		b.East -= 360
+	}
+	return b
+}
+
 func Haversine(lat1, lng1, lat2, lng2 float64) float64 {
-	const r = 6371000.0
+	const r = earthRadiusM
 	toRad := func(d float64) float64 { return d * math.Pi / 180 }
 	dLat, dLng := toRad(lat2-lat1), toRad(lng2-lng1)
 	a := math.Sin(dLat/2)*math.Sin(dLat/2) +

@@ -686,6 +686,7 @@ export type Database = {
           status: string
         }[]
       }
+      room_snapshot: { Args: { p_room_id: string }; Returns: Json }
       set_member_ready: {
         Args: { p_ready: boolean; p_room_id: string; p_search_version: number }
         Returns: boolean

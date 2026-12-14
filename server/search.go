@@ -404,27 +404,14 @@ type searchEvalInput struct {
 }
 
 func evaluateSearchInTx(w http.ResponseWriter, ctx context.Context, tx pgx.Tx, in searchEvalInput) (engine.EngineResult, bool) {
-	mIDs, rIDs := memberIDs(in.members), restaurantIDs(in.found)
-	recency, err := LoadRecency(ctx, tx, mIDs, rIDs)
-	if err != nil {
-		serverError(w, err, "讀取同席紀錄失敗")
+	input := engine.EngineInput{Restaurants: in.found, Members: in.members, CenterLat: in.room.CenterLat, CenterLng: in.room.CenterLng,
+		Weather: in.weather, Exploration: in.room.Exploration, CuisineFilter: in.room.CuisineFilter, AccessibilityMode: in.room.AccessibilityMode}
+	if err := loadScoringHistory(ctx, tx, &input); err != nil {
+		serverError(w, err, "讀取評分資料失敗")
 		return engine.EngineResult{}, false
 	}
-	exposure, err := LoadExposure(ctx, tx, mIDs, rIDs)
-	if err != nil {
-		serverError(w, err, "讀取曝光統計失敗")
-		return engine.EngineResult{}, false
-	}
-	satisfaction, err := LoadSatisfaction(ctx, tx, mIDs)
-	if err != nil {
-		serverError(w, err, "讀取滿足度失敗")
-		return engine.EngineResult{}, false
-	}
-	evalAt, departNow := roomEvalMoment(in.room)
-	return engine.Evaluate(engine.EngineInput{Restaurants: in.found, Members: in.members,
-		Now: evalAt, DepartNow: departNow, CenterLat: in.room.CenterLat, CenterLng: in.room.CenterLng,
-		Weather: in.weather, Recency: recency, Exposure: exposure, Satisfaction: satisfaction,
-		Exploration: in.room.Exploration, CuisineFilter: in.room.CuisineFilter, AccessibilityMode: in.room.AccessibilityMode}), true
+	input.Now, input.DepartNow = roomEvalMoment(in.room)
+	return engine.Evaluate(input), true
 }
 
 func persistSearchCandidates(w http.ResponseWriter, ctx context.Context, tx pgx.Tx, roomID string, members []engine.Member, result engine.EngineResult) bool {

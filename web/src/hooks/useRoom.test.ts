@@ -13,25 +13,12 @@ import { useRoom } from './useRoom'
 type RoomsReply = { data: Room | null; error: { code: string } | null }
 
 const mocks = vi.hoisted(() => {
-  const state = { room: null as unknown, roomsReplies: [] as Promise<unknown>[] }
-  // 查詢鏈：後面可接任意 select／eq／order／limit／single／maybeSingle，整條鏈被 await 時才取結果
-  function chain(result: Promise<unknown>) {
-    const self = {
-      select: () => self,
-      eq: () => self,
-      order: () => self,
-      limit: () => self,
-      single: () => self,
-      maybeSingle: () => self,
-      then: (resolve: (r: unknown) => unknown, reject?: (e: unknown) => unknown) => result.then(resolve, reject),
-    }
-    return self
-  }
-  // 每輪 refetch 都查一次 rooms，整輪 Promise.all 等它：roomsReplies 依序當之後各輪 rooms 查詢的回應，
-  // 排 deferred 就能卡住、放行或打掉某一輪；沒排就立即回 state.room。其他表立即回空結果。
-  const from = vi.fn((table: string) => chain(table === 'rooms'
-    ? state.roomsReplies.shift() ?? Promise.resolve({ data: state.room, error: null })
-    : Promise.resolve({ data: table === 'draws' ? null : [], error: null })))
+  const state = { room: null as unknown, roomsReplies: [] as Promise<RoomsReply>[] }
+  const rpc = vi.fn((_name: string, _args: { p_room_id: string }) => ({
+    abortSignal: () => (state.roomsReplies.shift() ?? Promise.resolve({ data: state.room, error: null }))
+      .then(({ data, error }) => ({ data: data ? { room: data, members: [], candidates: [], draw: null, votes: [],
+        locationVotes: [], shortlistVotes: [], shortlistPicks: [] } : null, error })),
+  }))
   // Realtime：記下每個 channel 各表的 postgres_changes handler 與 subscribe 的狀態回呼，測試拿來推事件
   type Change = (payload: { commit_timestamp?: string }) => void
   type Channel = { handlers: Map<string, Change>; status?: (status: string) => void }
@@ -51,11 +38,11 @@ const mocks = vi.hoisted(() => {
     }
     return api
   })
-  return { state, from, channel, channels, removeChannel: vi.fn() }
+  return { state, rpc, channel, channels, removeChannel: vi.fn() }
 })
 
 vi.mock('../lib/supabase', () => ({
-  supabase: { from: mocks.from, channel: mocks.channel, removeChannel: mocks.removeChannel },
+  supabase: { rpc: mocks.rpc, channel: mocks.channel, removeChannel: mocks.removeChannel },
 }))
 vi.mock('../lib/uid', () => ({ getUid: vi.fn(async () => 'me') }))
 
@@ -80,7 +67,7 @@ function nextRooms() {
   return reply
 }
 
-const rounds = () => mocks.from.mock.calls.filter(([table]) => table === 'rooms').length
+const rounds = () => mocks.rpc.mock.calls.length
 
 // fake timers 下推進時間並把途中的 state 更新畫出來：RTL 的 waitFor 不會推 vitest 的假時鐘
 async function advance(ms: number) {
@@ -125,7 +112,7 @@ beforeEach(() => {
   mocks.state.room = null
   mocks.state.roomsReplies.length = 0
   mocks.channels.length = 0
-  mocks.from.mockClear()
+  mocks.rpc.mockClear()
 })
 
 describe('useRoom lobby Realtime fallback', () => {
@@ -138,8 +125,10 @@ describe('useRoom lobby Realtime fallback', () => {
     expect(rounds()).toBe(1)
     await advance(1)
     expect(rounds()).toBe(2)
-    // 一輪＝八張表各查一次
-    expect(mocks.from.mock.calls.map(([table]) => table).sort()).toEqual([...ROOM_TABLES, ...ROOM_TABLES].sort())
+    expect(mocks.rpc.mock.calls).toEqual([
+      ['room_snapshot', { p_room_id: 'room-1' }],
+      ['room_snapshot', { p_room_id: 'room-1' }],
+    ])
 
     await advance(10_000)
     expect(rounds()).toBe(2) // 上一輪還在飛，不疊新的
@@ -189,7 +178,7 @@ describe('useRoom lobby Realtime fallback', () => {
 })
 
 describe('useRoom 背景重抓', () => {
-  it('進房、連上 Realtime、收到變更（每筆交易立刻一輪）都會重抓；查詢拋錯不外漏 unhandled rejection', async () => {
+  it('進房、連上 Realtime、收到變更（合併在途事件並補抓）都會重抓；查詢拋錯不外漏 unhandled rejection', async () => {
     const unhandled = captureUnhandled()
     const boom = new Error('boom')
     mocks.state.room = room('voting')
@@ -206,7 +195,7 @@ describe('useRoom 背景重抓', () => {
     onSubscribed.reject(boom)
     await advance(0)
 
-    // 候選整組重寫一票推 N 個事件、只拿來當重抓訊號；改寫候選的交易一定也寫 rooms，所以不訂它
+    // 改寫候選的交易一定也寫 rooms，所以不訂閱逐列候選事件。
     expect([...mocks.channels.at(-1)!.handlers.keys()].sort())
       .toEqual(ROOM_TABLES.filter(t => t !== 'room_candidates').sort())
     const change = (table: string, commit_timestamp?: string) =>
@@ -218,23 +207,28 @@ describe('useRoom 背景重抓', () => {
     await advance(1_000)
     expect(rounds()).toBe(3) // 同一筆交易（同 commit_timestamp）的其餘事件不再重抓
 
-    // 上一輪還在飛：下一筆交易可能不在它的快照裡，照樣立刻抓
+    // 在途期間多筆交易合成一次補抓，失敗也要放行。
     const onNextCommit = nextRooms()
     change('rooms', '2026-10-20T12:00:00.250Z')
-    expect(rounds()).toBe(4)
+    change('votes', '2026-10-20T12:00:00.350Z')
+    expect(rounds()).toBe(3)
     onVote.reject(boom)
+    await advance(0)
+    expect(rounds()).toBe(4)
     onNextCommit.reject(boom)
     await advance(0)
 
-    // 沒帶 commit_timestamp 就分不出是不是同一筆：每個都抓
     const unstamped = [nextRooms(), nextRooms()]
     change('votes')
     change('votes')
-    expect(rounds()).toBe(6)
-    for (const reply of unstamped) reply.reject(boom)
+    expect(rounds()).toBe(5)
+    unstamped[0].resolve(found(room('voting', 2)))
     await advance(0)
-
+    expect(rounds()).toBe(6)
+    change('votes')
     unmount()
+    unstamped[1].reject(boom)
+    await advance(0)
     change('votes', '2026-10-20T12:00:01.000Z')
     expect(rounds()).toBe(6) // 卸載後舊 channel 還在派發的事件不重抓
 

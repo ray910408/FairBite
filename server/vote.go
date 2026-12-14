@@ -27,64 +27,40 @@ type VoteCommand struct {
 // castVote：在呼叫端交易內執行投票命令的全部不變式——候選驗證、
 // 否決限額（現存 veto ≤ VetoQuota）、
 // 冪等寫入/收回——並回傳該成員剩餘否決額度。
-// 前置：呼叫端已持有 room row lock 並驗過階段（TransitionRoom voting→voting）。
+// 前置：呼叫端已持有 room row lock 並驗過階段（voting→voting）。
 func castVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteCommand) (vetoesRemaining int, err error) {
 	// 退房制（ADR-0007）後 membership 可能在 handler 的交易外檢查後消失：
 	// 命令本體交易內權威重驗，杜絕已離席者的孤兒票（孤兒否決無人能收回，轉盤永久毒化）
-	var isMember bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from room_members
-		where room_id = $1 and user_id = $2)`, roomID, uid).Scan(&isMember); err != nil {
-		return 0, fmt.Errorf("驗證成員資格: %w", err)
+	// 房間鎖序列化所有寫票。否決命令只算「其他店」的票，這家店在
+	// cast 後必有一票、retract 後必為零，重送也成立。贊成票不影響否決。
+	var isMember, inRoom bool
+	var vetoes int
+	if err := tx.QueryRow(ctx, `
+		select exists (select 1 from room_members where room_id=$1 and user_id=$2),
+		       exists (select 1 from room_candidates where room_id=$1 and restaurant_id=$3),
+		       (select count(*) from votes where room_id=$1 and user_id=$2 and kind='veto'
+		         and ($4::text <> 'veto' or restaurant_id <> $3))`,
+		roomID, uid, cmd.RestaurantID, cmd.Kind).Scan(&isMember, &inRoom, &vetoes); err != nil {
+		return 0, fmt.Errorf("驗證投票資格與額度: %w", err)
 	}
 	if !isMember {
 		return 0, ErrNotMember
 	}
-
-	var inRoom bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from room_candidates
-		where room_id = $1 and restaurant_id = $2)`, roomID, cmd.RestaurantID).Scan(&inRoom); err != nil {
-		return 0, fmt.Errorf("驗證候選: %w", err)
-	}
 	if !inRoom {
 		return 0, ErrNotCandidate
 	}
-	if err := applyVote(ctx, tx, roomID, uid, cmd); err != nil {
-		return 0, err
+	sql := `delete from votes where room_id=$1 and user_id=$2 and restaurant_id=$3 and kind=$4`
+	if cmd.Op == "cast" {
+		if cmd.Kind == "veto" {
+			if vetoes >= weights.VetoQuota {
+				return 0, ErrVetoQuotaExceeded
+			}
+			vetoes++
+		}
+		sql = `insert into votes(room_id,user_id,restaurant_id,kind) values ($1,$2,$3,$4) on conflict do nothing`
 	}
-	var vetoes int
-	if err := tx.QueryRow(ctx, `select count(*) from votes
-		where room_id = $1 and user_id = $2 and kind = 'veto'`, roomID, uid).Scan(&vetoes); err != nil {
-		return 0, fmt.Errorf("計算剩餘否決: %w", err)
+	if _, err := tx.Exec(ctx, sql, roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
+		return 0, fmt.Errorf("更新投票: %w", err)
 	}
 	return weights.VetoQuota - vetoes, nil
-}
-
-// applyVote：冪等寫入或收回一張票；cast veto 先檢查否決限額。
-func applyVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteCommand) error {
-	if cmd.Op != "cast" { // retract：刪不存在的票也是成功（冪等）
-		if _, err := tx.Exec(ctx, `delete from votes
-			where room_id = $1 and user_id = $2 and restaurant_id = $3 and kind = $4`,
-			roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
-			return fmt.Errorf("收回: %w", err)
-		}
-		return nil
-	}
-	if cmd.Kind == "veto" {
-		// 排除同店：重複 cast 既有否決不吃額度
-		var vetoes int
-		if err := tx.QueryRow(ctx, `select count(*) from votes
-			where room_id = $1 and user_id = $2 and kind = 'veto'
-			  and restaurant_id <> $3`, roomID, uid, cmd.RestaurantID).Scan(&vetoes); err != nil {
-			return fmt.Errorf("計算否決額度: %w", err)
-		}
-		if vetoes >= weights.VetoQuota {
-			return ErrVetoQuotaExceeded
-		}
-	}
-	if _, err := tx.Exec(ctx, `insert into votes (room_id, user_id, restaurant_id, kind)
-		values ($1, $2, $3, $4) on conflict do nothing`,
-		roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
-		return fmt.Errorf("寫票: %w", err)
-	}
-	return nil
 }

@@ -542,10 +542,10 @@ test('雙使用者完整閉環（投票版）', async ({ browser }) => {
     await expect(b.getByRole('button', { name: '開始投票' })).toHaveCount(0)
     const emptyCandidates = (page: Page) => page.waitForResponse(async response => {
       const request = response.request()
-      if (request.method() !== 'GET' || !request.url().includes('/rest/v1/room_candidates')) return false
+      if (request.method() !== 'POST' || !request.url().includes('/rest/v1/rpc/room_snapshot')) return false
       try {
-        const rows = await response.json()
-        return Array.isArray(rows) && rows.length === 0
+        const snapshot = await response.json()
+        return snapshot?.room?.status === 'lobby' && snapshot.candidates?.length === 0
       } catch {
         return false
       }
