@@ -10,8 +10,9 @@ export type RoomSearch = ReturnType<typeof useRoomSearch>
 // 同一瞬間的連點只送一次、超過 3 秒亮「搜尋仍在進行」、離開頁面就作廢並 abort。
 // ref 管互斥（同步）、state 管 loading 畫面（非同步）——分工見 e2e 快速連點斷言。
 // 搜尋結果的錯誤與警告接到頁首橫幅（setActionError／setActionWarning）
-export function useRoomSearch(room: Room | null, { conditionsFlush, flushRoomWrites, guestsReady,
+export function useRoomSearch(room: Room | null, { conditionsFlush, flushRoomWrites, guestsReady, refetch,
   setActionError, setActionWarning }: {
+  refetch: () => Promise<void>
   conditionsFlush: RefObject<() => Promise<boolean>>
   flushRoomWrites: () => Promise<boolean>
   // 頁面每次 render 寫入的最新值：送出前、以及等寫入落庫之後各看一次（等待期間可能有人取消準備）
@@ -87,12 +88,14 @@ export function useRoomSearch(room: Room | null, { conditionsFlush, flushRoomWri
       ])
       if (!isCurrent() || !conditionsOK || !roomSettingsOK || !guestsReady.current) return
       const outcome = await searchRoom(roomId, {
+        version: room.search_version,
         signal: controller.signal,
         onRequestStart: () => armSlowTimer(isCurrent),
       })
       if (!isCurrent()) return
       setActionError(outcome.error ?? '')
       setActionWarning(outcome.warning ?? '')
+      if (outcome.conflict) await refetch().catch(() => undefined)
     } catch {
       if (isCurrent()) setActionError('搜尋失敗：無法連線到伺服器')
     } finally {

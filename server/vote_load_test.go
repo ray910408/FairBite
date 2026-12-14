@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// FAIRBITE_COMPACT_VOTE=1 exercises the versioned Web command and its empty 204 response.
 // Opt-in only. Use a dedicated, idle Supabase database. WAL includes all cluster activity.
 func TestVoteLoad(t *testing.T) {
 	if os.Getenv("FAIRBITE_LOAD_TEST") != "1" {
@@ -33,7 +34,7 @@ func TestVoteLoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := time.Now()
-			samples := runVotes(t, h, clients, 20)
+			samples, bytes := runVotes(t, h, clients, 20)
 			elapsed := time.Since(start)
 			var wal float64
 			if err := pool.QueryRow(ctx, "select pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::float8", pos).Scan(&wal); err != nil {
@@ -41,7 +42,7 @@ func TestVoteLoad(t *testing.T) {
 			}
 			slices.Sort(samples)
 			n := len(samples)
-			t.Logf("rooms=%d users=%d n=%d rps=%.2f p50_ms=%.3f p95_ms=%.3f wal_bytes_per_vote=%.0f", tc.rooms, tc.users, n, float64(n)/elapsed.Seconds(), samples[n/2], samples[(95*n+99)/100-1], wal/float64(n))
+			t.Logf("rooms=%d users=%d n=%d rps=%.2f p50_ms=%.3f p95_ms=%.3f wal_bytes_per_vote=%.0f response_bytes_per_vote=%.0f", tc.rooms, tc.users, n, float64(n)/elapsed.Seconds(), samples[n/2], samples[(95*n+99)/100-1], wal/float64(n), float64(bytes)/float64(n))
 		})
 	}
 }
@@ -86,19 +87,27 @@ func seedLoadRoom(t *testing.T, pool *pgxpool.Pool, n int) []loadClient {
 	}
 	return clients
 }
-func runVotes(t *testing.T, h http.Handler, clients []loadClient, rounds int) []float64 {
+func runVotes(t *testing.T, h http.Handler, clients []loadClient, rounds int) ([]float64, int) {
 	t.Helper()
 	times := make([]float64, len(clients)*rounds)
+	bytes := make([]int, len(clients))
+	bodyFormat := `{"restaurant_id":"%s","kind":"up","op":"%s"}`
+	want := http.StatusOK
+	if os.Getenv("FAIRBITE_COMPACT_VOTE") == "1" {
+		bodyFormat = `{"restaurant_id":"%s","kind":"up","op":"%s","version":0,"compact":true}`
+		want = http.StatusNoContent
+	}
 	var wg sync.WaitGroup
 	for index, c := range clients {
 		wg.Go(func() {
 			for i := range rounds {
 				op := []string{"cast", "retract"}[i%2]
-				body := fmt.Sprintf(`{"restaurant_id":"%s","kind":"up","op":"%s"}`, c.restaurant, op)
+				body := fmt.Sprintf(bodyFormat, c.restaurant, op)
 				start := time.Now()
 				w := postTestRequest(h, c.token, c.path, body)
 				times[index*rounds+i] = float64(time.Since(start)) / float64(time.Millisecond)
-				if w.Code != http.StatusOK {
+				bytes[index] += w.Body.Len()
+				if w.Code != want {
 					t.Errorf("vote failed: %d %s", w.Code, w.Body.String())
 					return
 				}
@@ -109,5 +118,9 @@ func runVotes(t *testing.T, h http.Handler, clients []loadClient, rounds int) []
 	if t.Failed() {
 		t.FailNow()
 	}
-	return times
+	total := 0
+	for _, n := range bytes {
+		total += n
+	}
+	return times, total
 }

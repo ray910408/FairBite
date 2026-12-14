@@ -37,20 +37,25 @@ function fallbackError(fallback: string, status: number): string {
   return status >= 500 ? `${fallback}：伺服器暫時沒有回應，請稍後再試` : `${fallback}（${status}）`
 }
 
+// 409 即使操作遭拒，伺服器也可能已提交重算結果，呼叫端要補抓快照。
+export type CommandResult = string | null | { conflict: string }
+
 // 共用錯誤萃取：伺服器 body.error 優先，沒有才用 fallback
-async function postAction(path: string, fallback: string, body?: unknown): Promise<string | null> {
+async function postAction(path: string, fallback: string, body?: unknown): Promise<CommandResult> {
   const res = await post(path, body)
   if (res.ok) return null
   const msg = await res.json().then(b => b.error as string).catch(() => null)
-  return msg || fallbackError(fallback, res.status)
+  const message = msg || fallbackError(fallback, res.status)
+  return res.status === 409 ? { conflict: message } : message
 }
 
-export type SearchOutcome = { error: string | null; warning: string | null }
+export type SearchOutcome = { error: string | null; warning: string | null; conflict?: boolean }
 
 const degradedWarning = '外部搜尋暫時失敗，本次使用 30 天內的快取資料'
 
-export async function searchRoom(roomId: string, options: PostOptions = {}): Promise<SearchOutcome> {
-  const res = await post(`/api/rooms/${roomId}/search`, undefined, options)
+export async function searchRoom(roomId: string, options: PostOptions & { version?: number } = {}): Promise<SearchOutcome> {
+  const request = options.version === undefined ? undefined : { version: options.version }
+  const res = await post(`/api/rooms/${roomId}/search`, request, options)
   if (res.status === 422) {
     const body = await res.json()
     const warning = body.degraded ? degradedWarning : null
@@ -77,7 +82,8 @@ export async function searchRoom(roomId: string, options: PostOptions = {}): Pro
   }
   if (!res.ok) {
     const msg = await res.json().then(b => b.error as string).catch(() => null)
-    return { error: msg || fallbackError('搜尋失敗', res.status), warning: null }
+    const error = msg || fallbackError('搜尋失敗', res.status)
+    return res.status === 409 ? { error, warning: null, conflict: true } : { error, warning: null }
   }
   const body = await res.json()
   return {
@@ -86,53 +92,55 @@ export async function searchRoom(roomId: string, options: PostOptions = {}): Pro
   }
 }
 
-export async function drawRoom(roomId: string): Promise<string | null> {
-  return postAction(`/api/rooms/${roomId}/draw`, '抽選失敗')
+export async function drawRoom(roomId: string, version: number): Promise<CommandResult> {
+  return postAction(`/api/rooms/${roomId}/draw`, '抽選失敗', { version })
 }
 
-export async function confirmDraw(roomId: string, version: number): Promise<string | null> {
+export async function confirmDraw(roomId: string, version: number): Promise<CommandResult> {
   return postAction(`/api/rooms/${roomId}/confirm`, '確認失敗', { version })
 }
 
-export async function redrawRoom(roomId: string, version: number): Promise<string | null> {
+export async function redrawRoom(roomId: string, version: number): Promise<CommandResult> {
   return postAction(`/api/rooms/${roomId}/redraw`, '重轉失敗', { version })
 }
 
-export async function startVoting(roomId: string): Promise<string | null> {
-  return postAction(`/api/rooms/${roomId}/start-voting`, '開始投票失敗')
+export async function startVoting(roomId: string, version: number): Promise<CommandResult> {
+  return postAction(`/api/rooms/${roomId}/start-voting`, '開始投票失敗', { version })
 }
 
-export async function editConditions(roomId: string): Promise<string | null> {
-  return postAction(`/api/rooms/${roomId}/edit-conditions`, '修改條件失敗')
+export async function editConditions(roomId: string, version: number): Promise<CommandResult> {
+  return postAction(`/api/rooms/${roomId}/edit-conditions`, '修改條件失敗', { version })
 }
 
-export async function voteLocation(roomId: string, want: boolean, version: number): Promise<string | null> {
+export async function voteLocation(roomId: string, want: boolean, version: number): Promise<CommandResult> {
   return postAction(`/api/rooms/${roomId}/location-vote`, '改地點表決失敗', { want, version })
 }
 
-export async function chooseLocation(roomId: string, lat: number, lng: number, version: number): Promise<string | null> {
+export async function chooseLocation(roomId: string, lat: number, lng: number, version: number): Promise<CommandResult> {
   return postAction(`/api/rooms/${roomId}/location`, '更新地點失敗', { lat, lng, version })
 }
 
 // 初選（ADR-0010）：過半由伺服器在同一交易內直接把房間轉進 shortlisting
-export async function voteShortlist(roomId: string, want: boolean, version: number): Promise<string | null> {
+export async function voteShortlist(roomId: string, want: boolean, version: number): Promise<CommandResult> {
   return postAction(`/api/rooms/${roomId}/shortlist-vote`, '初選表決失敗', { want, version })
 }
 
 export async function pickShortlist(roomId: string, restaurantId: string,
-  op: 'cast' | 'retract', version: number): Promise<string | null> {
+  op: 'cast' | 'retract', version: number): Promise<CommandResult> {
   return postAction(`/api/rooms/${roomId}/pick`, '圈選失敗', { restaurant_id: restaurantId, op, version })
 }
 
-export async function cancelShortlist(roomId: string): Promise<string | null> {
-  return postAction(`/api/rooms/${roomId}/cancel-shortlist`, '取消初選失敗')
+export async function cancelShortlist(roomId: string, version: number): Promise<CommandResult> {
+  return postAction(`/api/rooms/${roomId}/cancel-shortlist`, '取消初選失敗', { version })
 }
 
 // 投票/否決/收回的唯一入口（D15）：Go 單一交易寫票 + 權威重算，Realtime 推回全員
-export async function voteRoom(roomId: string, restaurantId: string,
-  kind: 'up' | 'veto', op: 'cast' | 'retract'): Promise<string | null> {
+export async function voteRoom(roomId: string, vote: {
+  restaurantId: string; kind: 'up' | 'veto'; op: 'cast' | 'retract'; version: number
+}): Promise<CommandResult> {
+  const { restaurantId, kind, op, version } = vote
   return postAction(`/api/rooms/${roomId}/vote`, '投票失敗',
-    { restaurant_id: restaurantId, kind, op })
+    { restaurant_id: restaurantId, kind, op, version, compact: true })
 }
 
 // 回首頁＝離席（ADR-0007）：mount 時打一次，退掉自己的所有房（殘留舊房自癒）。

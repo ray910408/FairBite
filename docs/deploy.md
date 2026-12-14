@@ -130,6 +130,18 @@ supabase db push
 
 以下是幾次重大架構或安全調整時留下的維運要點，後續排查或重建環境時需要留意：
 
+### 候選改由房間通知（`20261214000300`）
+
+部署前先確認其他客戶端是否直接訂閱 `room_candidates`。此 migration 會從 `supabase_realtime` 移除該表，保留資料與讀取方式。FairBite Web 訂閱 `rooms` 等七張表，收到通知後讀 `room_snapshot`。調整候選寫入流程時，若沒有階段或票數變更，仍須在同一交易內更新 `rooms.delete_version` 通知成員。
+
+部署後檢查下列查詢。應包含 `rooms`、`room_members`、`draws`、`votes`、`location_change_votes`、`shortlist_votes`、`shortlist_picks`，且不含 `room_candidates`。若外部客戶端仍依賴逐列事件，可用 `alter publication supabase_realtime add table public.room_candidates` 恢復後續事件，已錯過的資料要另讀快照。
+
+```sql
+select tablename from pg_publication_tables
+where pubname = 'supabase_realtime' and schemaname = 'public'
+order by tablename;
+```
+
 ### Realtime 停發 DELETE（ADR-0011，`20261004000100`）
 
 上線或調整過 Supabase Publications 設定後，請到 SQL Editor 確認：

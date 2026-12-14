@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -15,23 +14,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+//go:generate go test -run ^TestRoomRulesMatchWeb$ -count=1 . -args -write-room-rules
+
 const (
 	ShortlistPickMin       = 3 // 全員都圈滿這個數，房主才能開始投票
 	ShortlistPickMax       = 5
 	ShortlistGatePerMember = 3 // 可抽候選 > 成員數 × 3 才開放初選表決
 )
 
-// shortlistRejected：可預期的業務拒絕，原文回給使用者
-type shortlistRejected string
-
-func (e shortlistRejected) Error() string { return string(e) }
-
 func shortlistError(w http.ResponseWriter, err error) {
-	var rejected shortlistRejected
-	if errors.As(err, &rejected) {
-		jsonError(w, http.StatusConflict, string(rejected))
-		return
-	}
 	writeError(w, err, "聚餐狀態已更新，請重新整理")
 }
 
@@ -102,7 +93,7 @@ func handleShortlistVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.P
 			return err
 		}
 		if status != statusCandidates {
-			return shortlistRejected("初選表決只在候選出爐時開放")
+			return roomRejected("初選表決只在候選出爐時開放")
 		}
 		if !*req.Want {
 			_, err = tx.Exec(ctx, `delete from shortlist_votes where room_id=$1 and user_id=$2`, roomID, uid)
@@ -126,7 +117,7 @@ func castShortlistVoteInTx(ctx context.Context, tx pgx.Tx, roomID, uid string) (
 		return "", err
 	}
 	if !open {
-		return "", shortlistRejected(fmt.Sprintf("候選沒有超過成員數的 %d 倍，不需要初選", ShortlistGatePerMember))
+		return "", roomRejected(fmt.Sprintf("候選沒有超過成員數的 %d 倍，不需要初選", ShortlistGatePerMember))
 	}
 	if _, err := tx.Exec(ctx, `insert into shortlist_votes(room_id,user_id) values($1,$2) on conflict do nothing`,
 		roomID, uid); err != nil {
@@ -151,7 +142,7 @@ func castPickInTx(ctx context.Context, tx pgx.Tx, roomID, uid, restaurantID stri
 		return 0, err
 	}
 	if !kept {
-		return 0, shortlistRejected("這家店不在候選中")
+		return 0, roomRejected("這家店不在候選中")
 	}
 	var picks int
 	if err := tx.QueryRow(ctx, keptPicksSQL, roomID, uid).Scan(&picks); err != nil {
@@ -161,7 +152,7 @@ func castPickInTx(ctx context.Context, tx pgx.Tx, roomID, uid, restaurantID stri
 		return picks, nil // 冪等：重送不佔額度
 	}
 	if picks >= ShortlistPickMax {
-		return 0, shortlistRejected(fmt.Sprintf("每人最多圈選 %d 家", ShortlistPickMax))
+		return 0, roomRejected(fmt.Sprintf("每人最多圈選 %d 家", ShortlistPickMax))
 	}
 	_, err := tx.Exec(ctx, `insert into shortlist_picks(room_id,user_id,restaurant_id) values($1,$2,$3)`,
 		roomID, uid, restaurantID)
@@ -192,7 +183,7 @@ func handlePick(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 			return err
 		}
 		if status != statusShortlisting {
-			return shortlistRejected("目前不在初選階段")
+			return roomRejected("目前不在初選階段")
 		}
 		if req.Op == "retract" {
 			if _, err := tx.Exec(ctx, `delete from shortlist_picks where room_id=$1 and user_id=$2 and restaurant_id=$3`,
@@ -218,15 +209,9 @@ func handleCancelShortlist(w http.ResponseWriter, r *http.Request, pool *pgxpool
 		return
 	}
 	ctx := r.Context()
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := assertHostInTx(ctx, tx, room.ID, UserID(r)); err != nil {
-			return err
-		}
-		if err := TransitionRoom(ctx, tx, room.ID, statusShortlisting, statusCandidates); err != nil {
-			return err
-		}
+	err := transitionHostRoom(ctx, pool, room, statusShortlisting, statusCandidates, func(tx pgx.Tx, locked RoomRow) error {
 		for _, q := range []string{`delete from shortlist_picks where room_id=$1`, `delete from shortlist_votes where room_id=$1`} {
-			if _, err := tx.Exec(ctx, q, room.ID); err != nil {
+			if _, err := tx.Exec(ctx, q, locked.ID); err != nil {
 				return err
 			}
 		}
@@ -251,7 +236,7 @@ func freezeShortlist(ctx context.Context, tx pgx.Tx, roomID string) error {
 		return err
 	}
 	if unfinished > 0 {
-		return shortlistRejected(fmt.Sprintf("還有 %d 位成員沒圈滿 %d 家", unfinished, ShortlistPickMin))
+		return roomRejected(fmt.Sprintf("還有 %d 位成員沒圈滿 %d 家", unfinished, ShortlistPickMin))
 	}
 	_, err := tx.Exec(ctx, `update room_candidates c set shortlist_excluded = true
 		where c.room_id=$1 and not exists (select 1 from shortlist_picks p

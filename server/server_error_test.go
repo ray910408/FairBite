@@ -49,7 +49,7 @@ func TestRoomActionErrorMapping(t *testing.T) {
 		{"pending conflict", pendingError, ErrConflict, http.StatusConflict, "抽選結果已更新，請重新整理"},
 		{"draw row missing stays 409", pendingError, pgx.ErrNoRows, http.StatusConflict, "抽選結果已更新，請重新整理"},
 		{"shortlist conflict", shortlistError, ErrConflict, http.StatusConflict, "聚餐狀態已更新，請重新整理"},
-		{"shortlist rejection keeps its text", shortlistError, shortlistRejected("目前不在初選階段"), http.StatusConflict, "目前不在初選階段"},
+		{"shortlist rejection keeps its text", shortlistError, roomRejected("目前不在初選階段"), http.StatusConflict, "目前不在初選階段"},
 		{"pending db failure", pendingError, errors.New("pending boom"), http.StatusInternalServerError, "資料庫錯誤，請稍後再試"},
 		{"shortlist db failure", shortlistError, errors.New("shortlist boom"), http.StatusInternalServerError, "資料庫錯誤，請稍後再試"},
 		{"location conflict", locationError, ErrConflict, http.StatusConflict, "聚餐狀態已更新，請重新整理"},

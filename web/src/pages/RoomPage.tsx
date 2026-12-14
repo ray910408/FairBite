@@ -232,7 +232,7 @@ export default function RoomPage() {
 
   const settings = useRoomSettingsWrites(room, { setActionError })
   const search = useRoomSearch(room, { conditionsFlush, flushRoomWrites: settings.flushRoomWrites,
-    guestsReady: guestsReadyRef, setActionError, setActionWarning })
+    guestsReady: guestsReadyRef, refetch: roomState.refetch, setActionError, setActionWarning })
   useEffect(() => { setSpun(false) }, [draw?.version])
   useMidnightRerender()
   const { confirmAsk, setConfirmAsk, askConfirm, closeConfirm } = useConfirmDialog()
@@ -246,10 +246,11 @@ export default function RoomPage() {
   const guestsReady = guestsNotReady === 0
   useEffect(() => { guestsReadyRef.current = guestsReady }, [guestsReady])
 
+  const retryLoad = () => { void roomState.refetch().catch(() => undefined) }
   if (!room) {
     return (
       <RoomLoadScreen loadError={roomState.loadError} notFound={roomState.notFound}
-        onRetry={() => { void roomState.refetch() }} />
+        onRetry={retryLoad} />
     )
   }
 
@@ -270,7 +271,7 @@ export default function RoomPage() {
 
         <main className="mx-auto w-full max-w-lg space-y-4 p-4">
           <RoomBanners connected={roomState.connected} loadError={roomState.loadError}
-            onRetry={() => { void roomState.refetch() }} actionError={actionError} actionWarning={actionWarning} />
+            onRetry={retryLoad} actionError={actionError} actionWarning={actionWarning} />
 
           {shouldShowPrefsSuggestion(activeRoom, me, search.searching, isHost) && (
             <PrefsSuggestion onApply={cuisines => addConditionCuisines.current(cuisines)} />

@@ -13,5 +13,6 @@ supabase/.temp/
 docs/superpowers/
 .gstack/
 design-system/
+/presentation/
 CLAUDE.md
 .cache/

@@ -68,14 +68,15 @@ jobs:
           if [ "$CI_CHANGED" = "true" ] || has_match '^(web/|\.github/workflows/)'; then WEB=true; fi
 
           SERVER=false
-          # server/internal/places/tags_test.go 跨目錄讀取 web/src/lib/labels.ts
-          if [ "$CI_CHANGED" = "true" ] || has_match '^(server/|web/src/lib/labels\.ts$)'; then SERVER=true; fi
+          # Go 合約測試直接讀取前端的選項、錯誤碼與初選規則。
+          if [ "$CI_CHANGED" = "true" ] || has_match '^(server/|web/src/lib/(labels|authErrors|shortlist|votes|roomRules)\.ts$)'; then SERVER=true; fi
 
           SUPABASE=false
           if [ "$CI_CHANGED" = "true" ] || has_match '^(supabase/|web/src/lib/database\.types\.ts$)'; then SUPABASE=true; fi
 
           DB=false
-          if [ "$SUPABASE" = "true" ] || has_match '^server/'; then DB=true; fi
+          # TestCuisineOptionsMatchDBWhitelist 需要比對實際 DB 與前端選單。
+          if [ "$SUPABASE" = "true" ] || has_match '^(server/|web/src/lib/labels\.ts$)'; then DB=true; fi
 
           E2E=false
           if [ "$CI_CHANGED" = "true" ] || grep -Eq '^(web/|server/|supabase/)' <<< "$RUNTIME_CHANGED"; then E2E=true; fi
