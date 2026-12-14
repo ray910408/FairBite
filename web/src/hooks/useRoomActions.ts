@@ -1,6 +1,6 @@
 import { useRef, useState, type MouseEvent, type RefObject } from 'react'
 import {
-  cancelShortlist, chooseLocation, confirmDraw, drawRoom, editConditions, redrawRoom, startVoting, voteLocation,
+  type CommandResult, cancelShortlist, chooseLocation, confirmDraw, drawRoom, editConditions, redrawRoom, startVoting, voteLocation,
   voteShortlist,
 } from '../lib/api'
 import { saveLastDeparture, saveRoomDeparture, type DeparturePoint } from '../lib/departure'
@@ -26,7 +26,7 @@ async function executeRoomAction(
   setBusy: (busy: boolean) => void,
   label: string,
   opts: {
-    send: () => Promise<string | null | false>
+    send: () => Promise<CommandResult | false>
     refetch: () => Promise<void>
     setActionError: (message: string) => void
   },
@@ -36,7 +36,7 @@ async function executeRoomAction(
   setBusy(true)
   opts.setActionError('')
   try {
-    let msg: string | null | false
+    let msg: CommandResult | false
     try {
       msg = await opts.send()
     } catch {
@@ -44,7 +44,12 @@ async function executeRoomAction(
     }
     if (msg === false) return
     if (msg) {
-      opts.setActionError(msg)
+      if (typeof msg === 'string') {
+        opts.setActionError(msg)
+      } else {
+        opts.setActionError(msg.conflict)
+        await opts.refetch().catch(() => undefined) // 快照錯誤另由 loadError 顯示
+      }
       return
     }
     try {
@@ -76,10 +81,10 @@ export function useRoomActions(room: Room | null, deps: UseRoomActionsDeps) {
     inFlight: { current: boolean },
     setBusy: (busy: boolean) => void,
     label: string,
-    send: () => Promise<string | null | false>,
+    send: () => Promise<CommandResult | false>,
   ) => executeRoomAction(inFlight, setBusy, label, { send, refetch, setActionError })
 
-  const withRoom = (fn: (activeRoom: Room) => Promise<string | null | false>) => () => {
+  const withRoom = (fn: (activeRoom: Room) => Promise<CommandResult | false>) => () => {
     if (!room) throw new Error('missing room')
     return fn(room)
   }
@@ -97,14 +102,14 @@ export function useRoomActions(room: Room | null, deps: UseRoomActionsDeps) {
   }
 
   const onStartVoting = () =>
-    runAction(startVotingInFlight, setStartingVoting, '開始投票', withRoom(r => startVoting(r.id)))
+    runAction(startVotingInFlight, setStartingVoting, '開始投票', withRoom(r => startVoting(r.id, r.search_version)))
 
   const onShortlistVote = (want: boolean) =>
     runAction(shortlistInFlight, setShortlistBusy, '初選表決',
       withRoom(r => voteShortlist(r.id, want, r.search_version)))
 
   const onCancelShortlist = () =>
-    runAction(shortlistInFlight, setShortlistBusy, '取消初選', withRoom(r => cancelShortlist(r.id)))
+    runAction(shortlistInFlight, setShortlistBusy, '取消初選', withRoom(r => cancelShortlist(r.id, r.search_version)))
 
   function askCancelShortlist(e: MouseEvent<HTMLElement>) {
     if (shortlistInFlight.current) return
@@ -113,7 +118,7 @@ export function useRoomActions(room: Room | null, deps: UseRoomActionsDeps) {
   }
 
   const onEditConditions = () =>
-    runAction(editConditionsInFlight, setEditingConditions, '修改條件', withRoom(r => editConditions(r.id)))
+    runAction(editConditionsInFlight, setEditingConditions, '修改條件', withRoom(r => editConditions(r.id, r.search_version)))
 
   function askEditConditions(e: MouseEvent<HTMLElement>) {
     if (editConditionsInFlight.current) return
@@ -142,7 +147,7 @@ export function useRoomActions(room: Room | null, deps: UseRoomActionsDeps) {
 
   const onDraw = () =>
     runAction(pendingActionInFlight, busy => setPendingAction(busy ? 'draw' : null), '抽選',
-      withRoom(r => drawRoom(r.id)))
+      withRoom(r => drawRoom(r.id, r.search_version)))
 
   const onRedraw = () =>
     runAction(pendingActionInFlight, busy => setPendingAction(busy ? 'redraw' : null), '重轉', withRoom(r => {

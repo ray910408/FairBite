@@ -14,7 +14,7 @@ vi.mock('./supabase', () => ({
 
 import {
   cancelShortlist, chooseLocation, confirmDraw, editConditions, pickShortlist, redrawRoom, searchRoom, voteLocation,
-  voteShortlist,
+  voteShortlist, voteRoom, drawRoom, startVoting,
 } from './api'
 
 const degradedWarning = '外部搜尋暫時失敗，本次使用 30 天內的快取資料'
@@ -23,6 +23,33 @@ describe('searchRoom', () => {
   beforeEach(() => {
     mocks.getSession.mockResolvedValue({ data: { session: { access_token: 'token' } } })
     vi.unstubAllGlobals()
+  })
+
+  it('投票要求精簡回應，投票與搜尋的版本 0 不可遺漏', async () => {
+    const send = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ degraded: true })))
+    vi.stubGlobal('fetch', send)
+    await expect(voteRoom('room-1', { restaurantId: 'a', kind: 'up', op: 'cast', version: 0 })).resolves.toBeNull()
+    await expect(searchRoom('room-1', { version: 0 })).resolves.toEqual({ error: null, warning: degradedWarning })
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({
+      restaurant_id: 'a', kind: 'up', op: 'cast', version: 0, compact: true,
+    })
+    expect(JSON.parse(send.mock.calls[1][1].body)).toEqual({ version: 0 })
+  })
+
+  it.each([startVoting, drawRoom, editConditions, cancelShortlist])('房主命令送出所見的搜尋輪次 %s', async send => {
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetch)
+    await send('room-1', 5)
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ version: 5 })
+  })
+
+  it('搜尋版本過期時回報衝突給畫面補抓', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: '搜尋批次已更新' }), { status: 409 })))
+    await expect(searchRoom('room-1', { version: 3 })).resolves.toEqual({
+      error: '搜尋批次已更新', warning: null, conflict: true,
+    })
   })
 
   it('422 全排除時保留 degraded warning', async () => {
@@ -157,7 +184,7 @@ describe('editConditions', () => {
     const fetchStub = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetchStub)
 
-    await expect(editConditions('room-1')).resolves.toBeNull()
+    await expect(editConditions('room-1', 3)).resolves.toBeNull()
     expect(fetchStub).toHaveBeenCalledWith('/api/rooms/room-1/edit-conditions', expect.objectContaining({
       method: 'POST',
       headers: expect.objectContaining({ Authorization: 'Bearer token' }),
@@ -170,10 +197,10 @@ describe('editConditions', () => {
       .mockResolvedValueOnce(new Response('down', { status: 500 }))
       .mockResolvedValueOnce(new Response('gone', { status: 404 })))
 
-    await expect(editConditions('room-1')).resolves.toBe('房間狀態已變更')
+    await expect(editConditions('room-1', 3)).resolves.toEqual({ conflict: '房間狀態已變更' })
     // 5xx（冷啟動、閘道錯誤）不秀狀態碼；4xx 沒帶訊息時才留狀態碼給回報用
-    await expect(editConditions('room-1')).resolves.toBe('修改條件失敗：伺服器暫時沒有回應，請稍後再試')
-    await expect(editConditions('room-1')).resolves.toBe('修改條件失敗（404）')
+    await expect(editConditions('room-1', 3)).resolves.toBe('修改條件失敗：伺服器暫時沒有回應，請稍後再試')
+    await expect(editConditions('room-1', 3)).resolves.toBe('修改條件失敗（404）')
   })
 })
 
@@ -228,7 +255,7 @@ describe('shortlist actions', () => {
     vi.stubGlobal('fetch', fetchStub)
     await expect(voteShortlist('room-1', false, 2)).resolves.toBeNull()
     await expect(pickShortlist('room-1', 'r1', 'retract', 2)).resolves.toBeNull()
-    await expect(cancelShortlist('room-1')).resolves.toBeNull()
+    await expect(cancelShortlist('room-1', 2)).resolves.toBeNull()
     expect(fetchStub).toHaveBeenNthCalledWith(1, '/api/rooms/room-1/shortlist-vote', expect.objectContaining({
       body: JSON.stringify({ want: false, version: 2 }),
     }))
@@ -236,14 +263,14 @@ describe('shortlist actions', () => {
       body: JSON.stringify({ restaurant_id: 'r1', op: 'retract', version: 2 }),
     }))
     expect(fetchStub).toHaveBeenNthCalledWith(3, '/api/rooms/room-1/cancel-shortlist', expect.objectContaining({
-      method: 'POST', body: undefined,
+      method: 'POST', body: JSON.stringify({ version: 2 }),
     }))
   })
 
   it('409 原文直達，例如圈選上限', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ error: '每人最多圈選 5 家' }), { status: 409 })))
-    await expect(pickShortlist('room-1', 'r1', 'cast', 0)).resolves.toBe('每人最多圈選 5 家')
+    await expect(pickShortlist('room-1', 'r1', 'cast', 0)).resolves.toEqual({ conflict: '每人最多圈選 5 家' })
   })
 })
 

@@ -437,7 +437,7 @@ describe('RoomPage 抽選與待確認', () => {
     await settle()
 
     expect(api.drawRoom).toHaveBeenCalledOnce()
-    expect(api.drawRoom).toHaveBeenCalledWith('room-1')
+    expect(api.drawRoom).toHaveBeenCalledWith('room-1', 3)
     expect(state.refetch).toHaveBeenCalledOnce()
     expect(button('抽選中…').disabled).toBe(true)
     expect(queryButton('啟動轉盤')).toBeNull()
@@ -567,6 +567,20 @@ describe('RoomPage 抽選與待確認', () => {
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.redrawRoom).toHaveBeenCalledWith('room-1', 4)
+  })
+
+  it('確認回 409 仍補抓已提交的重算，斷線時也不重送命令', async () => {
+    const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api')
+    vi.mocked(api.confirmDraw).mockImplementation(actual.confirmDraw)
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ error: '這家餐廳已失效' }), { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+    const state = pending(HOST, { connected: false })
+    await renderRoom(state)
+    fireEvent.click(button('確認就吃這家'))
+    await settle()
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(state.refetch).toHaveBeenCalledOnce()
+    expect(alertText()).toBe('這家餐廳已失效')
   })
 
   it('確認回傳候選耗盡時，Realtime 斷線仍重新載入並回到準備畫面', async () => {
@@ -847,6 +861,7 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
     await settle()
     expect(api.searchRoom).toHaveBeenCalledTimes(1)
     expect(api.searchRoom).toHaveBeenCalledWith('room-1', {
+      version: 3,
       signal: expect.any(AbortSignal),
       onRequestStart: expect.any(Function),
     })
@@ -1243,7 +1258,7 @@ describe('RoomPage 候選出爐：房主動作', () => {
     await settle()
 
     expect(api.startVoting).toHaveBeenCalledOnce()
-    expect(api.startVoting).toHaveBeenCalledWith('room-1')
+    expect(api.startVoting).toHaveBeenCalledWith('room-1', 3)
     expect(button('處理中…').disabled).toBe(true)
     expect(button('修改條件').disabled).toBe(true)
 
@@ -1257,7 +1272,7 @@ describe('RoomPage 候選出爐：房主動作', () => {
     fireEvent.click(button('開始投票'))
     await settle()
 
-    expect(api.startVoting).toHaveBeenCalledWith('room-1')
+    expect(api.startVoting).toHaveBeenCalledWith('room-1', 3)
     expect(alertText()).toBe('開始投票成功，但重新載入失敗，請重新整理頁面')
     expect(button('開始投票').disabled).toBe(false)
   })
@@ -1284,7 +1299,7 @@ describe('RoomPage 候選出爐：房主動作', () => {
     fireEvent.click(inDialog('清除候選並修改'))
     await settle()
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(api.editConditions).toHaveBeenCalledWith('room-1')
+    expect(api.editConditions).toHaveBeenCalledWith('room-1', 3)
   })
 
   it('修改條件 busy ref 擋連點，成功只 refetch 一次', async () => {
@@ -1297,7 +1312,7 @@ describe('RoomPage 候選出爐：房主動作', () => {
     await act(async () => { confirm.click(); confirm.click() })
     await settle()
     expect(api.editConditions).toHaveBeenCalledTimes(1)
-    expect(api.editConditions).toHaveBeenCalledWith('room-1')
+    expect(api.editConditions).toHaveBeenCalledWith('room-1', 3)
     expect(button('處理中…').disabled).toBe(true)
 
     await act(async () => sent.resolve(null))
@@ -1426,7 +1441,7 @@ describe('初選（Shortlist）', () => {
     expect(button('開始投票').disabled).toBe(false)
     fireEvent.click(button('開始投票'))
     await settle()
-    expect(api.startVoting).toHaveBeenCalledWith('room-1')
+    expect(api.startVoting).toHaveBeenCalledWith('room-1', 3)
     expect(state.refetch).toHaveBeenCalledOnce()
     // 成功後先 refetch 才解鎖：Realtime 到之前按鈕不能再按
     expect(button('處理中…').disabled).toBe(true)
@@ -1465,7 +1480,7 @@ describe('初選（Shortlist）', () => {
 
     fireEvent.click(inDialog('清除圈選'))
     await settle()
-    expect(api.cancelShortlist).toHaveBeenCalledWith('room-1')
+    expect(api.cancelShortlist).toHaveBeenCalledWith('room-1', 3)
     expect(state.refetch).toHaveBeenCalledOnce()
   })
 

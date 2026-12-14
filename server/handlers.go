@@ -142,7 +142,7 @@ func loadHostRoom(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) (R
 		jsonError(w, http.StatusForbidden, "只有發起人可以執行此操作")
 		return room, false
 	}
-	return room, true
+	return room, validateHostRound(w, r, room)
 }
 
 // ErrNotHost：host-gated 交易鎖內重驗失敗——呼叫者已非房主（退房繼任，ADR-0007）。
@@ -177,7 +177,10 @@ func roomRowErr(err error) error {
 // writeError：房間動作共用的錯誤對映。conflictMsg 是各端點自己的 409 文案（使用者看得到，彼此不同）。
 // 只經 pendingError、shortlistError 這類薄 wrapper 呼叫：500 的 log 位置取 wrapper 的呼叫端（Output 深度 3）。
 func writeError(w http.ResponseWriter, err error, conflictMsg string) {
+	var rejected roomRejected
 	switch {
+	case errors.As(err, &rejected):
+		jsonError(w, http.StatusConflict, string(rejected))
 	case errors.Is(err, ErrRoomNotFound):
 		jsonError(w, http.StatusNotFound, "找不到這場聚餐")
 	case errors.Is(err, ErrNotHost):
@@ -234,111 +237,34 @@ func hasRedactedCandidates(ctx context.Context, tx pgx.Tx, roomID string) (bool,
 }
 
 func handleStartVoting(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weather WeatherProvider) {
-	ctx := r.Context()
 	room, ok := loadHostRoom(w, r, pool)
 	if !ok {
 		return
 	}
-	expectedSearchVersion := room.SearchVersion
-	// 初選（ADR-0010）可選：從 candidates 或 shortlisting 開始投票；其他狀態走 candidates 讓 TransitionRoom 回 409
+	ctx := r.Context()
 	from := startVotingFromStatus(room.Status)
-	tx, err := pool.Begin(ctx)
+	err := transitionHostRoom(ctx, pool, room, from, statusVoting, func(tx pgx.Tx, locked RoomRow) error {
+		return prepareVotingCandidates(ctx, tx, locked, from, weather)
+	})
 	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := TransitionRoom(ctx, tx, room.ID, from, statusVoting); err != nil {
 		roomError(w, err, "聚餐狀態已變更")
-		return
-	}
-	if err := assertHostInTx(ctx, tx, room.ID, UserID(r)); err != nil {
-		roomError(w, err, "聚餐狀態已變更")
-		return
-	}
-	room, err = LoadRoom(ctx, tx, room.ID)
-	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	if room.SearchVersion != expectedSearchVersion {
-		jsonError(w, http.StatusConflict, "搜尋批次已更新")
-		return
-	}
-	if !prepareVotingCandidates(w, ctx, tx, room, from, weather) {
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
 		return
 	}
 	jsonOK(w, map[string]string{"status": statusVoting})
 }
 
-func prepareVotingCandidates(w http.ResponseWriter, ctx context.Context, tx pgx.Tx, room RoomRow, from string, weather WeatherProvider) bool {
-	if from == statusShortlisting {
-		if err := freezeShortlist(ctx, tx, room.ID); err != nil {
-			shortlistError(w, err)
-			return false
-		}
-	}
-	// Migration 20260905000300 hides legacy odds rather than fabricating an old draw. Restore
-	// active candidates once, under the same room lock, before opening voting.
-	redacted, err := hasRedactedCandidates(ctx, tx, room.ID)
-	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return false
-	}
-	// 初選定案後也要重算：未圈選者轉成 shortlist 排除、kept 機率重新正規化
-	if !redacted && from != statusShortlisting {
-		return true
-	}
-	wx := loadWeatherCached(weather, room.CenterLat, room.CenterLng, roomEvalTime(room))
-	result, _, err := rescoreRoom(ctx, tx, room, wx)
-	if err != nil {
-		serverError(w, err, "重算失敗，請稍後再試")
-		return false
-	}
-	// 入圍店在圈選後全數打烊：不提交，交易回滾連同轉態與落選定案一起撤銷
-	if from == statusShortlisting && len(result.Kept) == 0 {
-		jsonError(w, http.StatusConflict, "入圍的店都已不在候選中（可能已打烊），請取消初選或修改條件")
-		return false
-	}
-	return true
-}
-
 func handleEditConditions(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
-	ctx := r.Context()
 	room, ok := loadHostRoom(w, r, pool)
 	if !ok {
 		return
 	}
-	// 初選中也可回準備；圈選與初選表決由 advance_room_search_version trigger 清掉
-	from := startVotingFromStatus(room.Status)
-	tx, err := pool.Begin(ctx)
+	ctx := r.Context()
+	// 回準備時 advance_room_search_version 另會清空初選和改地點意願。
+	err := transitionHostRoom(ctx, pool, room, startVotingFromStatus(room.Status), statusLobby, func(tx pgx.Tx, locked RoomRow) error {
+		return clearRoomBatch(ctx, tx, locked.ID)
+	})
 	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := TransitionRoom(ctx, tx, room.ID, from, statusLobby); err != nil {
 		roomError(w, err, "聚餐狀態已變更")
-		return
-	}
-	if err := assertHostInTx(ctx, tx, room.ID, UserID(r)); err != nil {
-		roomError(w, err, "聚餐狀態已變更")
-		return
-	}
-	if _, err := tx.Exec(ctx, `delete from room_candidates where room_id = $1`, room.ID); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	if _, err := tx.Exec(ctx, `update room_members set ready = false where room_id = $1`, room.ID); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -348,7 +274,8 @@ func decodeVoteCommand(w http.ResponseWriter, r *http.Request) (VoteCommand, boo
 	var req VoteCommand
 	if decodeJSONBody(w, r, maxSmallJSONBodyBytes, &req) != nil ||
 		(req.Kind != "up" && req.Kind != "veto") ||
-		(req.Op != "cast" && req.Op != "retract") {
+		(req.Op != "cast" && req.Op != "retract") ||
+		(req.Compact && req.Version == nil) || (req.Version != nil && *req.Version < 0) {
 		jsonError(w, http.StatusBadRequest, "投票內容格式不正確")
 		return req, false
 	}
@@ -377,10 +304,10 @@ func writeVoteError(w http.ResponseWriter, err error) {
 
 // handleVote：spec §3（Task 0 修訂）— 投票/否決/收回的唯一入口（D15 領域命令）。
 //
-//	POST /vote {restaurant_id, kind: up|veto, op: cast|retract}
+//	POST /vote {restaurant_id, kind: up|veto, op: cast|retract, version, compact?}
 //	     │ 單一交易
 //	     ▼
-//	UPDATE … RETURNING ─ 條件鎖：驗階段 + room row lock
+//	SELECT … FOR UPDATE ─ 條件鎖：驗階段 + room row lock
 //	     │                           （序列化同房投票；draw 後回 409 — D2 防線）
 //	     ├─ castVote：成員與候選驗證+限額+冪等（vote.go）
 //	     └─ inline rescore（同交易讀取）→ updateScores → commit
@@ -401,14 +328,14 @@ func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// 同一條件 UPDATE 取得房間鎖與鎖後快照，避免第二趟 SELECT。
+	// 只鎖房間。新增票、刪票 trigger 與重算差異各自發出 Realtime 通知。
 	room, err := scanRoom(tx.QueryRow(ctx,
-		`update rooms set status=$2 where id=$1 and status=$2 returning `+roomColumns, roomID, statusVoting))
+		`select `+roomColumns+` from rooms where id=$1 and status=$2 for update`, roomID, statusVoting))
 	if err != nil {
 		roomError(w, err, "聚餐不在投票階段")
 		return
 	}
-	if room.SearchVersion != expectedSearchVersion {
+	if room.SearchVersion != expectedSearchVersion || (req.Version != nil && *req.Version != room.SearchVersion) {
 		jsonError(w, http.StatusConflict, "搜尋批次已更新")
 		return
 	}
@@ -426,6 +353,10 @@ func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 	}
 	if err := tx.Commit(ctx); err != nil {
 		serverError(w, err, "資料庫錯誤，請稍後再試")
+		return
+	}
+	if req.Compact {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	resp := resultJSON(result)
@@ -484,7 +415,6 @@ func drawDeadEndMessage(excluded []engine.Excluded) string {
 }
 
 func handleDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weather WeatherProvider) {
-	ctx := r.Context()
 	room, ok := loadHostRoom(w, r, pool)
 	if !ok {
 		return
@@ -493,52 +423,12 @@ func handleDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 		jsonError(w, http.StatusConflict, "聚餐狀態不允許抽選")
 		return
 	}
-	expectedSearchVersion := room.SearchVersion
+	ctx := r.Context()
 	wx := loadWeather(ctx, weather, room.CenterLat, room.CenterLng, roomEvalTime(room))
-	tx, err := pool.Begin(ctx)
+	draw, err := drawInRoom(ctx, pool, room, wx)
 	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var version int64
-	if err := tx.QueryRow(ctx, `update rooms set status='pending', draw_version=draw_version+1
-		where id=$1 and status='voting' returning draw_version`, room.ID).Scan(&version); err != nil {
-		roomError(w, err, "聚餐狀態已變更") // ErrNoRows：已不在 voting（或房間已刪），同屬 409
-		return
-	}
-	if err := assertHostInTx(ctx, tx, room.ID, UserID(r)); err != nil {
 		roomError(w, err, "聚餐狀態已變更")
 		return
 	}
-	room, err = LoadRoom(ctx, tx, room.ID)
-	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	if room.SearchVersion != expectedSearchVersion {
-		jsonError(w, http.StatusConflict, "搜尋批次已更新")
-		return
-	}
-	// spec §5.5：抽選前權威重算；細節見 rescoreRoom
-	result, _, err := rescoreRoom(ctx, tx, room, wx)
-	if err != nil {
-		serverError(w, err, "重算失敗，請稍後再試")
-		return
-	}
-	// 候選已由 rescoreRoom 落盤；此處所有早退都在 commit 前，deferred rollback 會撤回。
-	if len(result.Kept) == 0 {
-		jsonError(w, http.StatusConflict, drawDeadEndMessage(result.Excluded))
-		return
-	}
-	winner, seed, err := insertDrawSnapshot(ctx, tx, room.ID, version, result)
-	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
-		return
-	}
-	jsonOK(w, map[string]any{"winner_restaurant_id": winner, "seed": seed, "version": version})
+	jsonOK(w, draw)
 }

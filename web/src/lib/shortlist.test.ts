@@ -12,7 +12,7 @@ const cand = (rid: string, status: CandidateRow['status']): CandidateRow => ({
   restaurants: { name: rid, lat: 0, lng: 0, place_id: rid, source: 'mock' },
 })
 
-// 改常數要同步 server/shortlist.go
+// 業務規則變更後，在 server 執行 go generate . 更新 Web 常數。
 test('常數鏡本與 server/shortlist.go 一致', () => {
   expect([SHORTLIST_PICK_MIN, SHORTLIST_PICK_MAX, SHORTLIST_GATE_PER_MEMBER]).toEqual([3, 5, 3])
 })

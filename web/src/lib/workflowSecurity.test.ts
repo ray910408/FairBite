@@ -10,6 +10,23 @@ function readWorkflow(name: string): string {
 }
 
 describe('GitHub Actions security and efficiency guardrails', () => {
+  it('runs cross-language contract tests when only their web inputs change', () => {
+    const ci = readWorkflow('ci.yml')
+    const filter = (job: string) => {
+      const rule = ci.match(new RegExp("has_match '([^']+)'; then " + job + '=true'))
+      if (!rule) throw new Error('missing workflow filter for ' + job)
+      return new RegExp(rule[1])
+    }
+    const server = filter('SERVER')
+    const db = filter('DB')
+    for (const name of ['labels', 'authErrors', 'shortlist', 'votes', 'roomRules']) {
+      const path = 'web/src/lib/' + name + '.ts'
+      expect(server.test(path), path).toBe(true)
+      expect(db.test(path), path).toBe(name === 'labels')
+    }
+    expect(server.test('web/src/lib/labels.test.ts')).toBe(false)
+  })
+
   it('avoids YAML syntax pitfalls such as tab indentation and single-line quoted run scalars', () => {
     for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/.test(name))) {
       const lines = readWorkflow(file).split(/\r?\n/)

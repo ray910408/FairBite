@@ -2,6 +2,17 @@ begin;
 create extension if not exists pgtap with schema extensions;
 select no_plan();
 
+select is_empty($$
+  select 1 from pg_publication_tables where pubname = 'supabase_realtime'
+    and schemaname = 'public' and tablename = 'room_candidates'
+$$, 'candidate score changes are signalled through rooms, never streamed per candidate');
+select is_empty($$
+  select unnest(array['rooms','room_members','draws','votes','location_change_votes','shortlist_votes','shortlist_picks'])
+  except
+  select tablename::text from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public'
+$$, 'all seven Web subscriptions still receive room changes');
+
 select is((select pubdelete from pg_publication where pubname = 'supabase_realtime'), false,
  'realtime never publishes DELETE: apply_rls skips RLS for deletes');
 -- regclass 依賴 nspname，才只會在 pg_class⋈pg_namespace 之後求值；寫死 'public.%I' 時 cast
@@ -63,6 +74,11 @@ update rooms set delete_version = 0 where id = '76600000-0000-4000-8000-00000000
 delete from auth.users where id = '76600000-0000-4000-8000-000000000003';
 select ok((select delete_version from rooms where id = '76600000-0000-4000-8000-000000000010') > 0,
  'account deletion cascading auth.users -> profiles -> room_members still signals the room');
+
+update rooms set delete_version = 0 where id = '76600000-0000-4000-8000-000000000010';
+delete from room_candidates where room_id = '76600000-0000-4000-8000-000000000010';
+select is((select delete_version from rooms where id = '76600000-0000-4000-8000-000000000010'), 1::bigint,
+ 'deleting candidates still signals rooms after removing them from the publication');
 
 select lives_ok($$delete from rooms where id = '76600000-0000-4000-8000-000000000010'$$,
  'deleting the room cascades into a no-op signal on the vanished row');

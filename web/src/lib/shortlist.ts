@@ -1,9 +1,6 @@
 import type { CandidateRow, ShortlistPickRow } from './types'
-
-// 鏡射 server/shortlist.go 的 ShortlistPickMin／ShortlistPickMax／ShortlistGatePerMember——client 側唯一鏡本
-export const SHORTLIST_PICK_MIN = 3
-export const SHORTLIST_PICK_MAX = 5
-export const SHORTLIST_GATE_PER_MEMBER = 3
+import { SHORTLIST_GATE_PER_MEMBER, SHORTLIST_PICK_MIN } from './roomRules'
+export { SHORTLIST_GATE_PER_MEMBER, SHORTLIST_PICK_MIN, SHORTLIST_PICK_MAX } from './roomRules'
 
 // 初選表決開放門檻：可抽（kept）候選嚴格多於成員數 × 3
 export function shortlistOpen(keptCount: number, memberCount: number): boolean {

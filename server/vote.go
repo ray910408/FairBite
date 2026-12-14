@@ -19,6 +19,8 @@ var (
 
 // VoteCommand：POST /vote 的領域命令內容（ADR-0003）。
 type VoteCommand struct {
+	Version      *int64 `json:"version"` // nil 僅供未更新的 Web 相容
+	Compact      bool   `json:"compact"`
 	RestaurantID string `json:"restaurant_id"`
 	Kind         string `json:"kind"` // up|veto
 	Op           string `json:"op"`   // cast|retract

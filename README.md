@@ -76,6 +76,14 @@ flowchart TB
 
 搜尋回來的餐廳會存進 `restaurants` 快取（配合 Google 條款，最多保存 30 天）。如果 Google Places 呼叫失敗，後端會改用快取資料並在回應標記 `degraded`，前端同步顯示降級提示；已歇業的店家會記下 tombstone，之後不再出現在候選名單。Google 來源的餐廳會自動顯示「餐廳資料 Powered by Google」歸因。天氣判斷使用免金鑰的 Open-Meteo（CC BY 4.0）。
 
+### 房間同步與操作版本
+
+Web 用 `room_snapshot` 一次讀取房間快照。Realtime 負責通知重抓，`useRoomSnapshot` 負責驗證資料和套用快照。投票與圈選的成功回應只能更新送出時的那份快照。收到 HTTP 409 時，Web 保留錯誤訊息並重抓，避免自動重送操作。
+
+搜尋、開始投票、修改條件、取消初選、抽選與投票的 JSON 欄位 `version` 都帶畫面上的 `search_version`。確認與重轉使用抽選的 `draw_version`。新版 Web 投票加上 `compact: true`，成功時回 HTTP 204。Go 保留舊版無版本命令及完整投票回應的相容性。部署順序為 DB、Go、Web，已開啟的舊頁面要重新載入才會送出版本。若另有客戶端直接訂閱候選列，先查看[Realtime 部署注意事項](docs/deploy.md)。
+
+初選門檻及否決額度由 Go 定義。調整規則後在 `server/` 執行 `go generate .` 更新 `web/src/lib/roomRules.ts`，`go test ./...` 會檢查兩端是否一致。詳見[房間同步與投票壓測](docs/room-consistency-2026-12-14.md)。
+
 ## 本地啟動
 
 第一次啟動前，先把 `server/.env.example` 複製成 `server/.env` 並填入本機設定（`.gitignore` 已排除它）。Go server 啟動時會用 `godotenv` 讀取，實際環境變數的優先順序高於 `.env`，上線時直接由部署平台注入即可。

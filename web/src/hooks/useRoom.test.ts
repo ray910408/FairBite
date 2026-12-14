@@ -4,7 +4,10 @@ import { useState } from 'react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Room } from '../lib/types'
 import { deferred } from '../test/dom'
+import { pickShortlist, voteRoom } from '../lib/api'
 import { useRoom } from './useRoom'
+
+vi.mock('../lib/api', () => ({ voteRoom: vi.fn(), pickShortlist: vi.fn() }))
 
 // 行為測試：真的 React hooks 跑在 jsdom 上，只在模組邊界 mock——lib/supabase（PostgREST 查詢與
 // Realtime channel）、lib/uid。斷言只看 hook 每次重畫回傳的值、refetch() 的 resolve／reject，
@@ -250,7 +253,9 @@ describe('useRoom refetch 房間消失', () => {
     const { result } = await mountRoom()
     const before = result.current.room
     nextRooms().resolve({ data: null, error: { code: '57014' } })
-    await act(() => result.current.refetch())
+    await act(async () => {
+      await expect(result.current.refetch()).rejects.toMatchObject({ code: '57014' })
+    })
     expect(result.current.room).toBe(before)
     expect(result.current.loadError).toBe(true)
     expect(result.current.notFound).toBe(false)
@@ -366,5 +371,80 @@ describe('useRoom refetch 被新一輪取代', () => {
     await third
     expect(aOutcome).toBe('resolved')
     expect(result.current.room?.draw_version).toBe(3)
+  })
+})
+
+describe('useRoom 快照與延遲回應', () => {
+  it('下一輪快照先抵達，舊投票成功也不能把票加回來', async () => {
+    const { result } = await mountRoom()
+    const old = deferred<null>()
+    vi.mocked(voteRoom).mockReturnValueOnce(old.promise)
+    const request = result.current.toggleVote('r1', 'up')
+    expect(voteRoom).toHaveBeenCalledWith('room-1', { restaurantId: 'r1', kind: 'up', op: 'cast', version: 0 })
+    mocks.state.room = { ...room('voting', 1), search_version: 1 }
+    await act(() => result.current.refetch())
+    await act(async () => { old.resolve(null); await request })
+    expect(result.current.room?.search_version).toBe(1)
+    expect(result.current.hasMyVote('r1', 'up')).toBe(false)
+    expect(result.current.ups.r1).toBeUndefined()
+  })
+
+  it('同輪取消初選再開始時，舊圈選回應不能覆寫新快照', async () => {
+    const { result } = await mountRoom('shortlisting')
+    const old = deferred<null>()
+    vi.mocked(pickShortlist).mockReturnValueOnce(old.promise)
+    const request = result.current.togglePick('r1')
+    mocks.state.room = room('candidates', 1)
+    await act(() => result.current.refetch())
+    mocks.state.room = room('shortlisting', 1)
+    await act(() => result.current.refetch())
+    await act(async () => { old.resolve(null); await request })
+    expect(result.current.shortlistPicks).toEqual([])
+  })
+
+  it('409 補抓一次，保留伺服器錯誤且不重送投票', async () => {
+    const { result } = await mountRoom()
+    vi.mocked(voteRoom).mockClear().mockResolvedValueOnce({ conflict: '搜尋批次已更新' })
+    mocks.state.room = { ...room('candidates', 1), search_version: 1 }
+    await act(async () => {
+      expect(await result.current.toggleVote('r1', 'up')).toBe('搜尋批次已更新')
+    })
+    expect(voteRoom).toHaveBeenCalledOnce()
+    expect(rounds()).toBe(2)
+    expect(result.current.room?.status).toBe('candidates')
+  })
+
+  it('快照格式不符就保留舊資料，下一次成功時復原', async () => {
+    const { result } = await mountRoom()
+    const before = result.current.room
+    mocks.state.room = { ...before, search_version: null }
+    await act(async () => { await expect(result.current.refetch()).rejects.toThrow('room_snapshot') })
+    expect(result.current.room).toBe(before)
+    expect(result.current.loadError).toBe(true)
+    mocks.state.room = room('voting', 2)
+    await act(() => result.current.refetch())
+    expect(result.current.loadError).toBe(false)
+    expect(result.current.room?.draw_version).toBe(2)
+  })
+
+  it('Realtime 斷線時，投票成功主動抓回權威快照', async () => {
+    const { result } = await mountRoom()
+    act(() => mocks.channels[0].status?.('CHANNEL_ERROR'))
+    expect(result.current.connected).toBe(false)
+    vi.mocked(voteRoom).mockResolvedValueOnce(null)
+    mocks.state.room = room('pending', 2)
+    await act(async () => { await result.current.toggleVote('r1', 'up') })
+    expect(rounds()).toBe(2)
+    expect(result.current.room?.status).toBe('pending')
+  })
+
+  it('同一份快照上仍會即時反映投票和收回', async () => {
+    const { result } = await mountRoom()
+    vi.mocked(voteRoom).mockResolvedValue(null)
+    await act(async () => { await result.current.toggleVote('r1', 'up') })
+    expect(result.current.ups.r1).toBe(1)
+    await act(async () => { await result.current.toggleVote('r1', 'up') })
+    expect(voteRoom).toHaveBeenLastCalledWith('room-1', { restaurantId: 'r1', kind: 'up', op: 'retract', version: 0 })
+    expect(result.current.ups.r1).toBeUndefined()
   })
 })
