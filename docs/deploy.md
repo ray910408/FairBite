@@ -130,6 +130,14 @@ supabase db push
 
 以下是幾次重大架構或安全調整時留下的維運要點，後續排查或重建環境時需要留意：
 
+### 投票、房間設定與初選快速通知（`20261215000100`、`20261215000200`）
+
+依序部署 DB、Go、Web。先確認 Supabase 的 `realtime.send(jsonb,text,text,boolean)` 可供 API 和資料庫觸發器使用，並檢查 `realtime.messages` 沒有放寬讀寫的其他政策。先套用 `20261215000100_vote_refresh.sql`，再套用 `20261215000200_room_controls_refresh.sql`，用 `supabase test db` 在獨立測試庫驗證接收者權限與通知範圍。若目標環境缺少該函式，請先保留舊 API 和資料庫版本。
+
+每筆投票交易對當下每位成員各送一個私人 `refresh` 訊號。準備階段的無障礙模式、選店方向、菜系過濾與用餐時間變更，以及初選表決和圈選的新增與撤回，透過資料庫觸發器沿用同一頻道。主題為 `vote:<user_id>:<room_id>`，內容不含設定值、票數與投票者，瀏覽器仍以 `room_snapshot` 為準。額外的訊號和原訂閱可能各觸發一次讀取，請留意 Realtime 訊息用量與 RPC 負載。若私人頻道無法訂閱，七張表的 `postgres_changes` 仍會通知，延遲可能增加。
+
+用兩個帳號測試模式切換、初選表決、圈選、投票和收回，量測方式見[投票延遲驗證](vote-latency-2026-12-15.md)。回退時先回退 Web、Go，再移除 `20261215000200` 新增的五個觸發器與 `signal_room_controls()`，最後移除 `vote_refresh_receive` 政策。
+
 ### 候選改由房間通知（`20261214000300`）
 
 部署前先確認其他客戶端是否直接訂閱 `room_candidates`。此 migration 會從 `supabase_realtime` 移除該表，保留資料與讀取方式。FairBite Web 訂閱 `rooms` 等七張表，收到通知後讀 `room_snapshot`。調整候選寫入流程時，若沒有階段或票數變更，仍須在同一交易內更新 `rooms.delete_version` 通知成員。

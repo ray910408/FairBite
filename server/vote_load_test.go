@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -14,10 +15,18 @@ import (
 )
 
 // FAIRBITE_COMPACT_VOTE=1 exercises the versioned Web command and its empty 204 response.
+// FAIRBITE_VOTE_P95_MS sets an optional exclusive limit per scenario on a controlled host.
 // Opt-in only. Use a dedicated, idle Supabase database. WAL includes all cluster activity.
 func TestVoteLoad(t *testing.T) {
 	if os.Getenv("FAIRBITE_LOAD_TEST") != "1" {
 		t.Skip("set FAIRBITE_LOAD_TEST=1 on an isolated test DB")
+	}
+	var limit int
+	if value := os.Getenv("FAIRBITE_VOTE_P95_MS"); value != "" {
+		var err error
+		if limit, err = strconv.Atoi(value); err != nil || limit <= 0 {
+			t.Fatal("FAIRBITE_VOTE_P95_MS must be a positive integer")
+		}
 	}
 	for _, tc := range []struct{ rooms, users int }{{1, 1}, {1, 8}, {1, 20}, {8, 1}} {
 		t.Run(fmt.Sprintf("%dx%d", tc.rooms, tc.users), func(t *testing.T) {
@@ -42,7 +51,12 @@ func TestVoteLoad(t *testing.T) {
 			}
 			slices.Sort(samples)
 			n := len(samples)
-			t.Logf("rooms=%d users=%d n=%d rps=%.2f p50_ms=%.3f p95_ms=%.3f wal_bytes_per_vote=%.0f response_bytes_per_vote=%.0f", tc.rooms, tc.users, n, float64(n)/elapsed.Seconds(), samples[n/2], samples[(95*n+99)/100-1], wal/float64(n), float64(bytes)/float64(n))
+			p95 := samples[(95*n+99)/100-1]
+			t.Logf("rooms=%d users=%d n=%d rps=%.2f p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f wal_bytes_per_vote=%.0f response_bytes_per_vote=%.0f",
+				tc.rooms, tc.users, n, float64(n)/elapsed.Seconds(), samples[n/2], p95, samples[(99*n+99)/100-1], samples[n-1], wal/float64(n), float64(bytes)/float64(n))
+			if limit > 0 && p95 >= float64(limit) {
+				t.Errorf("vote p95 %.3f ms must be below %d ms", p95, limit)
+			}
 		})
 	}
 }

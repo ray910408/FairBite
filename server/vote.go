@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -10,7 +9,7 @@ import (
 	"server/internal/weights"
 )
 
-// castVote 錯誤模式：handler 據此對映 HTTP 狀態。
+// 投票錯誤模式：handler 據此對映 HTTP 狀態。
 var (
 	ErrNotMember         = errors.New("voter no longer a room member")
 	ErrNotCandidate      = errors.New("restaurant not in room candidates")
@@ -26,43 +25,50 @@ type VoteCommand struct {
 	Op           string `json:"op"`   // cast|retract
 }
 
-// castVote：在呼叫端交易內執行投票命令的全部不變式——候選驗證、
-// 否決限額（現存 veto ≤ VetoQuota）、
-// 冪等寫入/收回——並回傳該成員剩餘否決額度。
-// 前置：呼叫端已持有 room row lock 並驗過階段（voting→voting）。
-func castVote(ctx context.Context, tx pgx.Tx, roomID, uid string, cmd VoteCommand) (vetoesRemaining int, err error) {
-	// 退房制（ADR-0007）後 membership 可能在 handler 的交易外檢查後消失：
-	// 命令本體交易內權威重驗，杜絕已離席者的孤兒票（孤兒否決無人能收回，轉盤永久毒化）
-	// 房間鎖序列化所有寫票。否決命令只算「其他店」的票，這家店在
-	// cast 後必有一票、retract 後必為零，重送也成立。贊成票不影響否決。
-	var isMember, inRoom bool
-	var vetoes int
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from room_members where room_id=$1 and user_id=$2),
-		       exists (select 1 from room_candidates where room_id=$1 and restaurant_id=$3),
-		       (select count(*) from votes where room_id=$1 and user_id=$2 and kind='veto'
-		         and ($4::text <> 'veto' or restaurant_id <> $3))`,
-		roomID, uid, cmd.RestaurantID, cmd.Kind).Scan(&isMember, &inRoom, &vetoes); err != nil {
-		return 0, fmt.Errorf("驗證投票資格與額度: %w", err)
-	}
-	if !isMember {
-		return 0, ErrNotMember
-	}
-	if !inRoom {
-		return 0, ErrNotCandidate
-	}
-	sql := `delete from votes where room_id=$1 and user_id=$2 and restaurant_id=$3 and kind=$4`
-	if cmd.Op == "cast" {
-		if cmd.Kind == "veto" {
-			if vetoes >= weights.VetoQuota {
-				return 0, ErrVetoQuotaExceeded
-			}
-			vetoes++
+// 一個命令一個 SQL statement。pgx 按順序送出，同一人的下一票會讀到前一票的結果。
+// 只數其他店的否決，扣掉 cast 後必有的那一票，重送也不會重扣。
+// 鎖內驗證失敗就不寫該票，仍回傳原因；真正的 SQL 錯誤才中止整筆交易。
+const voteChecksSQL = `
+	with checks as (
+		select exists (select 1 from room_members where room_id=$1 and user_id=$2) as member_ok,
+		       exists (select 1 from room_candidates where room_id=$1 and restaurant_id=$3) as candidate_ok,
+		       $5::int - (select count(*) from votes where room_id=$1 and user_id=$2 and kind='veto'
+		                   and ($4::text <> 'veto' or restaurant_id <> $3)) as remaining
+	), applied as (`
+
+const voteOutcomeSQL = `) select member_ok, candidate_ok, remaining from checks`
+
+const castVoteSQL = voteChecksSQL + `
+	insert into votes(room_id,user_id,restaurant_id,kind,created_at)
+	select $1,$2,$3,$4,clock_timestamp() from checks
+	where member_ok and candidate_ok and ($4 <> 'veto' or remaining >= 0)
+	on conflict do nothing` + voteOutcomeSQL
+
+const retractVoteSQL = voteChecksSQL + `
+	delete from votes using checks
+	where member_ok and candidate_ok and room_id=$1 and user_id=$2 and restaurant_id=$3 and kind=$4` + voteOutcomeSQL
+
+func (v *pendingVote) queue(batch *pgx.Batch, roomID string) {
+	sql, quota := retractVoteSQL, weights.VetoQuota
+	if v.cmd.Op == "cast" {
+		sql = castVoteSQL
+		if v.cmd.Kind == "veto" {
+			quota--
 		}
-		sql = `insert into votes(room_id,user_id,restaurant_id,kind) values ($1,$2,$3,$4) on conflict do nothing`
 	}
-	if _, err := tx.Exec(ctx, sql, roomID, uid, cmd.RestaurantID, cmd.Kind); err != nil {
-		return 0, fmt.Errorf("更新投票: %w", err)
-	}
-	return weights.VetoQuota - vetoes, nil
+	batch.Queue(sql, roomID, v.uid, v.cmd.RestaurantID, v.cmd.Kind, quota).QueryRow(func(row pgx.Row) error {
+		var member, candidate bool
+		if err := row.Scan(&member, &candidate, &v.remaining); err != nil {
+			return fmt.Errorf("更新投票: %w", err)
+		}
+		switch {
+		case !member:
+			v.err = ErrNotMember
+		case !candidate:
+			v.err = ErrNotCandidate
+		case v.cmd.Kind == "veto" && v.cmd.Op == "cast" && v.remaining < 0:
+			v.err = ErrVetoQuotaExceeded
+		}
+		return nil
+	})
 }

@@ -2,7 +2,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { Room } from '../lib/types'
+import type { Room, ShortlistPickRow } from '../lib/types'
 import { deferred } from '../test/dom'
 import { pickShortlist, voteRoom } from '../lib/api'
 import { useRoom } from './useRoom'
@@ -16,25 +16,25 @@ vi.mock('../lib/api', () => ({ voteRoom: vi.fn(), pickShortlist: vi.fn() }))
 type RoomsReply = { data: Room | null; error: { code: string } | null }
 
 const mocks = vi.hoisted(() => {
-  const state = { room: null as unknown, roomsReplies: [] as Promise<RoomsReply>[] }
+  const state = { room: null as unknown, roomsReplies: [] as Promise<RoomsReply>[], picks: [] as ShortlistPickRow[] }
   const rpc = vi.fn((_name: string, _args: { p_room_id: string }) => ({
     abortSignal: () => (state.roomsReplies.shift() ?? Promise.resolve({ data: state.room, error: null }))
       .then(({ data, error }) => ({ data: data ? { room: data, members: [], candidates: [], draw: null, votes: [],
-        locationVotes: [], shortlistVotes: [], shortlistPicks: [] } : null, error })),
+        locationVotes: [], shortlistVotes: [], shortlistPicks: state.picks } : null, error })),
   }))
   // Realtime：記下每個 channel 各表的 postgres_changes handler 與 subscribe 的狀態回呼，測試拿來推事件
   type Change = (payload: { commit_timestamp?: string }) => void
   type Channel = { handlers: Map<string, Change>; status?: (status: string) => void }
   const channels: Channel[] = []
-  const channel = vi.fn(() => {
+  const channel = vi.fn((_topic: string, _options?: unknown) => {
     const record: Channel = { handlers: new Map() }
     channels.push(record)
     const api = {
-      on(_event: string, filter: { table: string }, handler: Change) {
-        record.handlers.set(filter.table, handler)
+      on(event: string, filter: { table: string; event: string }, handler: Change) {
+        record.handlers.set(event === 'broadcast' ? filter.event : filter.table, handler)
         return api
       },
-      subscribe(callback: (status: string) => void) {
+      subscribe(callback?: (status: string) => void) {
         record.status = callback
         return api
       },
@@ -113,8 +113,12 @@ function captureUnhandled() {
 beforeEach(() => {
   vi.useFakeTimers()
   mocks.state.room = null
+  mocks.state.picks = []
+  vi.mocked(pickShortlist).mockReset()
   mocks.state.roomsReplies.length = 0
   mocks.channels.length = 0
+  mocks.channel.mockClear()
+  mocks.removeChannel.mockClear()
   mocks.rpc.mockClear()
 })
 
@@ -193,16 +197,16 @@ describe('useRoom 背景重抓', () => {
     await advance(0)
 
     const onSubscribed = nextRooms()
-    act(() => { mocks.channels.at(-1)?.status?.('SUBSCRIBED') })
+    act(() => { mocks.channels[0].status?.('SUBSCRIBED') })
     expect(rounds()).toBe(2)
     onSubscribed.reject(boom)
     await advance(0)
 
     // 改寫候選的交易一定也寫 rooms，所以不訂閱逐列候選事件。
-    expect([...mocks.channels.at(-1)!.handlers.keys()].sort())
+    expect([...mocks.channels[0].handlers.keys()].sort())
       .toEqual(ROOM_TABLES.filter(t => t !== 'room_candidates').sort())
     const change = (table: string, commit_timestamp?: string) =>
-      mocks.channels.at(-1)?.handlers.get(table)?.({ commit_timestamp })
+      mocks.channels[0].handlers.get(table)?.({ commit_timestamp })
     const onVote = nextRooms()
     change('votes', '2026-10-20T12:00:00.100Z')
     expect(rounds()).toBe(3) // 第一個事件就抓，不等
@@ -237,6 +241,25 @@ describe('useRoom 背景重抓', () => {
 
     expect(unhandled).toEqual([])
   })
+})
+
+it('投票私人訊號立刻重抓，和原訂閱共用在途限制，離房後兩個訂閱都清除', async () => {
+  const { unmount } = await mountRoom()
+  expect(mocks.channel).toHaveBeenCalledWith('vote:me:room-1', { config: { private: true } })
+  const refresh = mocks.channels[1].handlers.get('refresh')!
+  const pending = nextRooms()
+  refresh({})
+  expect(rounds()).toBe(2)
+  refresh({})
+  mocks.channels[0].handlers.get('votes')!({})
+  expect(rounds()).toBe(2)
+  pending.resolve(found(room('voting', 2)))
+  await advance(0)
+  expect(rounds()).toBe(3)
+  unmount()
+  expect(mocks.removeChannel).toHaveBeenCalledTimes(2)
+  refresh({})
+  expect(rounds()).toBe(3)
 })
 
 describe('useRoom refetch 房間消失', () => {
@@ -389,13 +412,65 @@ describe('useRoom 快照與延遲回應', () => {
     expect(result.current.ups.r1).toBeUndefined()
   })
 
+  it('連續圈選可同時預覽，擋同店重送，失敗只撤回該店', async () => {
+    const { result } = await mountRoom('shortlisting')
+    const first = deferred<string>()
+    const second = deferred<null>()
+    vi.mocked(pickShortlist).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    let a!: Promise<string | null>
+    let b!: Promise<string | null>
+    act(() => {
+      a = result.current.togglePick('r1')
+      void result.current.togglePick('r1')
+      b = result.current.togglePick('r2')
+    })
+    expect(pickShortlist).toHaveBeenCalledTimes(2)
+    expect(result.current.pendingPickIds).toEqual(new Set(['r1', 'r2']))
+    expect(result.current.shortlistPicks.map(p => p.restaurant_id)).toEqual(['r1', 'r2'])
+    await act(async () => { second.resolve(null); await b })
+    expect(result.current.pendingPickIds).toEqual(new Set(['r1']))
+    await act(async () => { first.resolve('額度已滿'); expect(await a).toBe('額度已滿') })
+    expect(result.current.shortlistPicks.map(p => p.restaurant_id)).toEqual(['r2'])
+    expect(result.current.pendingPickIds.size).toBe(0)
+
+    const retract = deferred<null>()
+    vi.mocked(pickShortlist).mockReturnValueOnce(retract.promise)
+    act(() => { a = result.current.togglePick('r2') })
+    expect(pickShortlist).toHaveBeenLastCalledWith('room-1', 'r2', 'retract', 0)
+    expect(result.current.shortlistPicks).toEqual([])
+    await act(async () => { retract.reject(new Error('offline')); expect(await a).toContain('無法連線') })
+    expect(result.current.shortlistPicks.map(p => p.restaurant_id)).toEqual(['r2'])
+  })
+
+  it('圈選途中有其他快照抵達，保留預覽到提交後補抓，不重複計數', async () => {
+    const { result } = await mountRoom('shortlisting')
+    const sent = deferred<null>()
+    vi.mocked(pickShortlist).mockReturnValueOnce(sent.promise)
+    let request!: Promise<string | null>
+    act(() => { request = result.current.togglePick('r1') })
+    mocks.state.room = room('shortlisting', 2)
+    await act(() => result.current.refetch())
+    expect(result.current.shortlistPicks).toHaveLength(1)
+    const refresh = nextRooms()
+    sent.resolve(null)
+    await advance(0)
+    expect(result.current.pendingPickIds.has('r1')).toBe(true)
+    mocks.state.picks = [{ room_id: 'room-1', user_id: 'me', restaurant_id: 'r1' }]
+    await act(async () => { refresh.resolve(found(room('shortlisting', 3))); await request })
+    expect(result.current.pendingPickIds.size).toBe(0)
+    expect(result.current.shortlistPicks).toEqual(mocks.state.picks)
+  })
+
   it('同輪取消初選再開始時，舊圈選回應不能覆寫新快照', async () => {
     const { result } = await mountRoom('shortlisting')
     const old = deferred<null>()
     vi.mocked(pickShortlist).mockReturnValueOnce(old.promise)
-    const request = result.current.togglePick('r1')
+    let request!: Promise<string | null>
+    act(() => { request = result.current.togglePick('r1') })
     mocks.state.room = room('candidates', 1)
     await act(() => result.current.refetch())
+    expect(result.current.pendingPickIds.size).toBe(0)
+    expect(result.current.shortlistPicks).toEqual([])
     mocks.state.room = room('shortlisting', 1)
     await act(() => result.current.refetch())
     await act(async () => { old.resolve(null); await request })

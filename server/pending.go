@@ -176,7 +176,7 @@ func handleConfirmDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		return
 	}
 	wx := loadWeatherCached(weather, room.CenterLat, room.CenterLng, roomEvalTime(room))
-	result, members, err := rescoreRoom(ctx, tx, room, wx)
+	result, in, err := rescoreRoom(ctx, tx, room, wx)
 	if err != nil {
 		serverError(w, err, "重算失敗，請稍後再試")
 		return
@@ -198,7 +198,7 @@ func handleConfirmDraw(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		pendingError(w, err)
 		return
 	}
-	if err := RecordDecision(ctx, tx, room.ID, members, winnerRest); err != nil {
+	if err := RecordDecision(ctx, tx, room.ID, in.Members, winnerRest); err != nil {
 		serverError(w, err, "寫入同席紀錄失敗")
 		return
 	}

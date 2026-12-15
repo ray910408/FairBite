@@ -25,6 +25,7 @@ export function LobbyStage({ room, me, isHost, guestsNotReady, settings, search,
 }) {
   const { searching, searchSlow, onSearch } = search
   const guestsReady = guestsNotReady === 0
+  const modes = settings.preview ?? room
   return (
     <>
       {isHost ? (
@@ -48,14 +49,14 @@ export function LobbyStage({ room, me, isHost, guestsNotReady, settings, search,
       {isHost ? (
         <>
           <MealTimeSetting room={room} searching={searching} settings={settings} />
-          <ExplorationSetting room={room} searching={searching} settings={settings} />
-          <AccessibilityModeSetting room={room} searching={searching} settings={settings} />
+          <ExplorationSetting room={modes} searching={searching} settings={settings} />
+          <AccessibilityModeSetting room={modes} searching={searching} settings={settings} />
           {relocation}
         </>
       ) : <RoomSettingsSummary room={room} />}
       {me && <ConditionsForm me={me} isHost={isHost} searchVersion={room.search_version} disabled={searching}
         onFlushAvailable={onFlushAvailable} onAddCuisinesAvailable={onAddCuisinesAvailable} />}
-      {isHost && <CuisineFilterSetting room={room} searching={searching} settings={settings} />}
+      {isHost && <CuisineFilterSetting room={modes} searching={searching} settings={settings} />}
       {/* lobby 有兩三個畫面長：搜尋鈕（與誰還沒準備）黏在底部，房主不必捲到最後才看得到 */}
       {isHost && (
         <div data-action-bar className={`${ACTION_BAR} space-y-3`}>

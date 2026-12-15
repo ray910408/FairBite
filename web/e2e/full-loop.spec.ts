@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { measureControl, measureShortlistEntry, measureVotes } from './vote-latency.ts'
 
 // 雙使用者完整閉環：註冊 → 建房/加入 → 探索檔位 → 條件 → 搜尋 →
 // 開始投票 → 贊成/否決/收回 → 額度與全否決防線 → 抽選 → 結果同步
@@ -368,6 +369,57 @@ test('Task 10 慢搜尋提示、卸載清理與登出閘門', async ({ browser }
   }
 })
 
+test('模式及初選延遲', async ({ browser }) => {
+  test.skip(!process.env.FAIRBITE_SHORTLIST_P95_MS, '請在獨立環境指定延遲門檻')
+  test.setTimeout(180_000)
+  const limit = Number(process.env.FAIRBITE_SHORTLIST_P95_MS)
+  const host = await browser.newPage({ geolocation: { latitude: 25.0478, longitude: 121.517 }, permissions: ['geolocation'] })
+  const guest = await browser.newPage()
+  try {
+    await Promise.all([signup(host, 'modeHost'), signup(guest, 'modeGuest')])
+    await createAndJoinRoom(host, guest)
+    for (const [label, summary, prefix, active, initial] of [
+      ['accessibility', /^無障礙模式：(開啟|關閉)$/, '無障礙模式', '開啟', '關閉'],
+      ['exploration', /^選店方向：(多試新店|都可以)$/, '', '多試新店', '都可以'],
+      ['cuisine', /^菜系過濾：(開啟|關閉)$/, '', '開啟', '關閉'],
+    ] as const) {
+      await measureControl(label, 20, limit, on => ({
+        voter: host.getByRole('button', { name: prefix + (on ? active : initial), exact: true }),
+        local: { attribute: 'aria-pressed', value: true }, path: '/rooms',
+        peer: guest.getByText(summary), remote: { text: on ? active : initial },
+      }))
+    }
+    await setConditionsAndReady(guest, 1600)
+    await setConditions(host, 1600)
+    await host.getByRole('button', { name: '開始搜尋餐廳' }).click()
+    const vote = (page: Page) => page.getByRole('checkbox', { name: '我想先初選' })
+    await expect(vote(guest)).toBeVisible()
+    await measureControl('shortlist', 20, limit, on => ({
+      voter: vote(guest), local: { attribute: 'aria-checked', value: on }, path: '/shortlist-vote',
+      peer: host.getByText(/^目前 .\/2 票/), remote: { text: on ? '1/2' : '0/2' },
+    }))
+    await vote(host).click()
+    await expect(vote(host)).toBeChecked()
+    await expect(guest.getByText(/^目前 1\/2 票/)).toBeVisible()
+    await measureShortlistEntry(vote(guest), vote(host))
+    const pick = (page: Page) => page.getByRole('button', { name: /^圈選/ }).first()
+    await expect(pick(host)).toBeVisible()
+    await measureControl('pick', 20, limit, on => ({
+      voter: pick(guest), local: { attribute: 'aria-pressed', value: on }, path: '/pick',
+      peer: pick(host), remote: { text: '（1 人）', present: on },
+    }))
+    await Promise.all([host, guest].map(async page => {
+      const buttons = page.getByRole('button', { name: /^圈選/ })
+      for (let i = 0; i < 3; i++) await buttons.nth(i).click()
+      await expect(page.getByText(/^已圈 3\/5/)).toBeVisible()
+      await expect(page.getByRole('button', { name: '圈選（2 人）' })).toHaveCount(3)
+    }))
+    await expect(host.getByRole('button', { name: '開始投票' })).toBeEnabled()
+  } finally {
+    await Promise.all([host.close(), guest.close()])
+  }
+})
+
 test('雙使用者完整閉環（投票版）', async ({ browser }) => {
   // 轉盤動畫本身由 wheel.spec.ts／custom-wheel.spec.ts 驗證；完整閉環開 reducedMotion 跳過 4.2s 轉動等待
   const ctxA = await browser.newContext({
@@ -580,6 +632,11 @@ test('雙使用者完整閉環（投票版）', async ({ browser }) => {
       .getByRole('button', { name: '贊成', exact: true })).toBeVisible()
 
     // B 對指定餐廳投贊成 → A 在同名卡片看到真實按鈕文案與票數。
+    if (process.env.FAIRBITE_VOTE_P95_MS) {
+      test.setTimeout(150_000)
+      const up = (p: Page) => votingCard(p, upName).getByRole('button', { name: /^贊成/ })
+      await measureVotes(up(b), up(a), Number(process.env.FAIRBITE_VOTE_P95_MS))
+    }
     await votingCard(b, upName)
       .getByRole('button', { name: '贊成', exact: true }).click()
     await expect(votingCard(a, upName)

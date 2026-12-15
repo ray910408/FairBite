@@ -76,6 +76,7 @@ type StageContentProps = {
   locationVotes: LocationVoteRow[]
   shortlistVotes: ShortlistVoteRow[]
   shortlistPicks: ShortlistPickRow[]
+  pendingPickIds: ReadonlySet<string>
   picksByMember: Record<string, number>
   votesByMember: Record<string, number>
   hasMyVote: (cid: string, kind: 'up' | 'veto') => boolean
@@ -158,6 +159,7 @@ function RoomStageContent(props: StageContentProps) {
       )}
       {room.status === 'shortlisting' && (
         <ShortlistStage candidates={candidates} members={members} shortlistPicks={props.shortlistPicks}
+          pendingPickIds={props.pendingPickIds}
           picksByMember={props.picksByMember} myUserId={props.myUserId} isHost={isHost} actions={actions} />
       )}
       {room.status === 'voting' && (
@@ -230,7 +232,7 @@ export default function RoomPage() {
   const { copied, copyInvite } = useInviteCopy(setActionError)
   const currentDraw = draw && room && draw.version === room.draw_version ? draw : null
 
-  const settings = useRoomSettingsWrites(room, { setActionError })
+  const settings = useRoomSettingsWrites(room, { setActionError, refetch: roomState.refetch })
   const search = useRoomSearch(room, { conditionsFlush, flushRoomWrites: settings.flushRoomWrites,
     guestsReady: guestsReadyRef, refetch: roomState.refetch, setActionError, setActionWarning })
   useEffect(() => { setSpun(false) }, [draw?.version])
@@ -281,8 +283,11 @@ export default function RoomPage() {
             votesByMember={roomState.votesByMember} />
           {guestHint && <p role="status" className="banner bg-brand-soft text-brand-strong">{guestHint}</p>}
 
+          {/* 初選沿用已在看的候選，過半後直接顯示圈選按鈕，避免整份清單再淡入一次。 */}
           <div key={activeRoom.status === 'decided' ? 'pending' : activeRoom.status} ref={stageRef}
-            className="animate-fade space-y-4">
+            className={activeRoom.status === 'shortlisting'
+              ? 'space-y-4 [&_.animate-row-in]:animate-none [&_.animate-lead]:animate-none'
+              : 'animate-fade space-y-4'}>
             <h1 ref={stageHeadingRef} tabIndex={-1} className="sr-only">
               目前階段：{ROOM_STATUS_LABEL[activeRoom.status]}
             </h1>
@@ -291,6 +296,7 @@ export default function RoomPage() {
               draw={draw} currentDraw={currentDraw} spun={spun} onSpun={() => setSpun(true)}
               locationVotes={roomState.locationVotes} shortlistVotes={roomState.shortlistVotes}
               shortlistPicks={roomState.shortlistPicks} picksByMember={picksByMember}
+              pendingPickIds={roomState.pendingPickIds}
               votesByMember={roomState.votesByMember} hasMyVote={roomState.hasMyVote} ups={roomState.ups}
               vetoesRemaining={roomState.vetoesRemaining} settings={settings} search={search} actions={actions}
               finishing={finishRequested && leaveChecking} askConfirm={askConfirm}

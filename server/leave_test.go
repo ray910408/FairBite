@@ -200,10 +200,14 @@ func TestCastVoteAfterConcurrentLeaveReturnsErrNotMember(t *testing.T) {
 	if err := TransitionRoom(ctx, tx, roomID, "voting", "voting"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = castVote(ctx, tx, roomID, memberB,
-		VoteCommand{RestaurantID: restaurantID, Kind: "veto", Op: "cast"})
-	if !errors.Is(err, ErrNotMember) {
-		t.Fatalf("交易內權威檢查應回 ErrNotMember：got %v", err)
+	vote := &pendingVote{ctx: ctx, uid: memberB,
+		cmd: VoteCommand{RestaurantID: restaurantID, Kind: "veto", Op: "cast"}}
+	b := voteBatch{votes: []*pendingVote{vote}}
+	if err := b.apply(ctx, tx, RoomRow{ID: roomID}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(vote.err, ErrNotMember) {
+		t.Fatalf("交易內權威檢查應回 ErrNotMember：got %v", vote.err)
 	}
 }
 
