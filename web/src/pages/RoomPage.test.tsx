@@ -142,6 +142,7 @@ function roomState(room: Partial<Room> | null, over: Partial<RoomState> = {}): R
   return {
     room: room && makeRoom(room), members: [hostMember, guestMember()], candidates: [], draw: null,
     locationVotes: [], shortlistVotes: [], shortlistPicks: [], myUserId: HOST, connected: true,
+    pendingPickIds: new Set<string>(),
     notFound: false, loadError: false, refetch: vi.fn(async () => {}),
     toggleVote: vi.fn(async () => null), togglePick: vi.fn(async () => null),
     hasMyVote: () => false, ups: {}, vetoesRemaining: 2, votesByMember: {}, ...over,
@@ -230,6 +231,17 @@ beforeEach(() => {
 describe('RoomPage 用餐時間草稿', () => {
   beforeEach(() => { vi.useFakeTimers() })
 
+  it('自訂時間切回馬上出發立刻收起選單，儲存失敗則還原', async () => {
+    mocks.roomsWrite.mockResolvedValueOnce({ error: null, count: 0 })
+    await renderRoom(lobby({ room: makeRoom({ meal_time: new Date().toISOString() }) }))
+    fireEvent.click(button('馬上出發'))
+    expect(pressed(button('馬上出發'))).toBe('true')
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    expect(pressed(button('自訂時間'))).toBe('true')
+    expect(alertText()).toBe('用餐時間更新失敗')
+  })
+
   it('馬上出發後於 debounce 內重選自訂時間會取消排隊中的歸零', async () => {
     await renderRoom(lobby())
     fireEvent.click(button('馬上出發'))
@@ -238,6 +250,20 @@ describe('RoomPage 用餐時間草稿', () => {
     await settle()
 
     expect(mocks.update).not.toHaveBeenCalled()
+    expect(pressed(button('自訂時間'))).toBe('true')
+    expect(screen.getByRole('combobox', { name: '用餐時間（時）' })).toBeTruthy()
+  })
+
+  it('馬上出發已送出才重選自訂，稍晚的成功回應和快照仍保留編輯器', async () => {
+    const saved = deferred<WriteResult>()
+    mocks.roomsWrite.mockReturnValueOnce(saved.promise)
+    const state = lobby({ room: makeRoom({ meal_time: new Date().toISOString() }) })
+    await renderRoom(state)
+    fireEvent.click(button('馬上出發'))
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    fireEvent.click(button('自訂時間'))
+    await act(async () => saved.resolve({ error: null, count: 1 }))
+    push({ ...state, room: makeRoom({ meal_time: null }) })
     expect(pressed(button('自訂時間'))).toBe('true')
     expect(screen.getByRole('combobox', { name: '用餐時間（時）' })).toBeTruthy()
   })
@@ -1215,14 +1241,48 @@ describe('RoomPage lobby：房主免準備、房間設定與搜尋', () => {
     expect(alertText()).toBe('菜系過濾更新失敗')
   })
 
-  it('host 點無障礙模式「開啟」以 count:exact 寫入 accessibility_mode；count 0 時顯示錯誤', async () => {
-    mocks.roomsWrite.mockResolvedValue({ error: null, count: 0 })
-    await renderRoom(lobby())
+  it('無障礙模式立刻切換且不被舊快照蓋掉，count 0 時還原並阻擋搜尋', async () => {
+    const write = deferred<WriteResult>()
+    mocks.roomsWrite.mockReturnValueOnce(write.promise)
+    const state = lobbyReady()
+    await renderRoom(state)
     fireEvent.click(button('無障礙模式開啟'))
+    expect(pressed(button('無障礙模式開啟'))).toBe('true')
+    expect(button('開始搜尋餐廳').disabled).toBe(true)
+    push({ ...state, room: makeRoom() })
+    expect(pressed(button('無障礙模式開啟'))).toBe('true')
+    await act(async () => write.resolve({ error: null, count: 0 }))
     await settle()
     expect(mocks.update).toHaveBeenCalledWith('rooms', { accessibility_mode: true }, { count: 'exact' })
     expect(mocks.eq).toHaveBeenCalledWith('rooms', 'id', 'room-1')
     expect(alertText()).toBe('無障礙模式更新失敗')
+    expect(pressed(button('無障礙模式關閉'))).toBe('true')
+    expect(button('開始搜尋餐廳').disabled).toBe(true)
+  })
+
+  it('連續切換多個模式，舊回應不得蓋掉最後選擇，整批只補抓一次', async () => {
+    const first = deferred<WriteResult>()
+    const last = deferred<WriteResult>()
+    mocks.roomsWrite.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ error: null, count: 1 }).mockReturnValueOnce(last.promise)
+    const state = lobbyReady()
+    await renderRoom(state)
+    fireEvent.click(button('開啟'))
+    fireEvent.click(button('常去的店'))
+    expect(pressed(button('開啟'))).toBe('true')
+    expect(pressed(button('常去的店'))).toBe('true')
+    fireEvent.click(button('關閉'))
+    await act(async () => first.resolve({ error: null, count: 1 }))
+    push({ ...state, room: makeRoom({ cuisine_filter: true }) })
+    expect(pressed(button('關閉'))).toBe('true')
+    expect(state.refetch).not.toHaveBeenCalled()
+    push({ ...state, room: makeRoom({ exploration: 'familiar' }) })
+    await act(async () => last.resolve({ error: null, count: 1 }))
+    await settle()
+    expect(state.refetch).toHaveBeenCalledOnce()
+    expect(pressed(button('關閉'))).toBe('true')
+    expect(pressed(button('常去的店'))).toBe('true')
+    expect(button('開始搜尋餐廳').disabled).toBe(false)
   })
 
   it('host 點探索檔位鎖定房間 id；count 0 時顯示探索檔位錯誤', async () => {
@@ -1379,6 +1439,27 @@ describe('初選（Shortlist）', () => {
     expect(screen.queryByRole('checkbox', { name: '我想先初選' })).toBeNull()
   })
 
+  it('初選表決立即顯示勾選和票數，快照不重複計票，失敗撤回預覽', async () => {
+    const sent = deferred<string>()
+    vi.mocked(api.voteShortlist).mockReturnValueOnce(sent.promise)
+    const state = shortlist('candidates')
+    await renderRoom(state)
+    const vote = screen.getByRole<HTMLInputElement>('checkbox', { name: '我想先初選' })
+    fireEvent.click(vote)
+    expect(vote.checked).toBe(true)
+    expect(vote.disabled).toBe(true)
+    expect(button('開始投票').disabled).toBe(true)
+    expect(screen.getByText(/^目前 1\/2 票/)).toBeTruthy()
+    push({ ...state, shortlistVotes: [{ room_id: 'room-1', user_id: HOST }] })
+    expect(screen.getByText(/^目前 1\/2 票/)).toBeTruthy()
+    push(state)
+    await act(async () => sent.resolve('表決失敗'))
+    expect(vote.checked).toBe(false)
+    expect(vote.disabled).toBe(false)
+    expect(screen.getByText(/^目前 0\/2 票/)).toBeTruthy()
+    expect(alertText()).toBe('表決失敗')
+  })
+
   it('表決送出後 refetch；錯誤原文顯示', async () => {
     const state = shortlist('candidates')
     await renderRoom(state)
@@ -1425,6 +1506,15 @@ describe('初選（Shortlist）', () => {
     expect(text).toContain('圈選中 1/3')
     expect(text).not.toContain('已準備')
     expect(text).toContain('全員圈滿 3 家後發起人可以開始投票；沒人圈的店不進轉盤')
+  })
+
+  it('圈選送出中只鎖定該店和房主的階段操作', async () => {
+    await renderRoom(shortlist('shortlisting', { pendingPickIds: new Set(['r3']),
+      shortlistPicks: [...picks(HOST, ['r1', 'r2', 'r3']), ...picks(GUEST, ['r1', 'r4', 'r5'])] }))
+    const pick = (name: string) => within(candidateRow(name)).getByRole<HTMLButtonElement>('button', { name: /^圈選/ })
+    expect(pick('店r3').disabled).toBe(true)
+    expect(pick('店r4').disabled).toBe(false)
+    for (const label of ['開始投票', '取消初選', '修改條件']) expect(button(label).disabled).toBe(true)
   })
 
   it('初選中房主：有人沒圈滿時開始投票 disabled 並說明人數，圈滿後可開始', async () => {

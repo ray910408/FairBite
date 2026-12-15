@@ -22,9 +22,6 @@ export function useRoomRealtime(roomId: string, roomStatus: Room['status'] | und
   const [connected, setConnected] = useState(true)
   useEffect(() => {
     let live = true
-    void getUid()
-      .then(uid => { if (live) setMyUserId(uid ?? '') })
-      .catch(() => { if (live) setMyUserId('') })
     // 只合併背景事件。手動 refetch 仍能立即取代慢請求，動作按鈕要等最新一輪。
     let loading = false
     let dirty = false
@@ -63,9 +60,20 @@ export function useRoomRealtime(roomId: string, roomStatus: Room['status'] | und
         setConnected(false)
       }
     })
+    // 私人廣播只提示重抓，沒有票數。保留 postgres_changes 做斷線或舊服務的備援。
+    let votes: ReturnType<typeof supabase.channel> | undefined
+    void getUid().then(uid => {
+      if (!live) return
+      setMyUserId(uid ?? '')
+      if (!uid) return
+      votes = supabase.channel(`vote:${uid}:${roomId}`, { config: { private: true } })
+        .on('broadcast', { event: 'refresh' }, refetchQuietly)
+        .subscribe()
+    }, () => { if (live) setMyUserId('') })
     return () => {
       live = false
       supabase.removeChannel(ch)
+      if (votes) supabase.removeChannel(votes)
     }
   }, [roomId, refetch])
   useLobbyPolling(roomStatus, refetch)

@@ -9,7 +9,7 @@ const MINUTE_OPTIONS = Array.from({ length: 12 }, (_, i) => String(i * 5).padSta
 const BINARY_OPTIONS = [[false, '關閉'], [true, '開啟']] as const
 
 function segment(active: boolean) {
-  return `min-h-11 text-sm font-semibold tracking-[0.1em] transition-colors duration-150 ${
+  return `min-h-11 text-sm font-semibold tracking-[0.1em] ${
     active ? 'bg-fg text-canvas' : 'text-fg enabled:hover:bg-brand-soft'}`
 }
 
@@ -43,16 +43,16 @@ export function MealTimeSetting({ room, searching, settings }: SettingProps) {
   return (
     <section className="card animate-rise">
       <h2 className="mb-1 text-sm font-semibold text-fg-muted">用餐時間</h2>
-      <p className="mb-3 text-xs text-fg-muted">{formatMealTime(room.meal_time)}</p>
+      <p className="mb-3 text-xs text-fg-muted">{formatMealTime(editingCustom ? room.meal_time : null)}</p>
       <div className="space-y-2">
         <div className={`grid grid-cols-2 ${SEGMENTED}`}>
-          <button type="button" aria-pressed={room.meal_time === null && !editingCustom}
-            disabled={searching} className={segment(room.meal_time === null && !editingCustom)}
+          <button type="button" aria-pressed={!editingCustom}
+            disabled={searching} className={segment(!editingCustom)}
             onClick={() => settings.saveMealTime(null)}>
             馬上出發
           </button>
-          <button type="button" aria-pressed={room.meal_time !== null || editingCustom}
-            disabled={searching} className={segment(room.meal_time !== null || editingCustom)}
+          <button type="button" aria-pressed={editingCustom}
+            disabled={searching} className={segment(editingCustom)}
             onClick={() => {
               settings.cancelPendingMealTime()
               setEditingCustom(true)
@@ -60,7 +60,7 @@ export function MealTimeSetting({ room, searching, settings }: SettingProps) {
             自訂時間
           </button>
         </div>
-        {(editingCustom || room.meal_time !== null) && (
+        {editingCustom && (
           <div className="flex items-center gap-2">
             <select className="field flex-1" aria-label="用餐時間（時）" disabled={searching}
               value={draftHH} onChange={e => {

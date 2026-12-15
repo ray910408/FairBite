@@ -15,8 +15,8 @@ import (
 // 供投票、抽選、待確認與退房等既有批次使用；搜尋另做初次評分。
 // pre-tx room 設定可信：center_* 永凍、exploration 在 lobby 外由 guard_room_columns 凍結、
 // meal_time、cuisine_filter 與 accessibility_mode 同受 guard 凍結。
-// 回傳本次重算採用的成員快照，draw 的 RecordDecision 需要它。
-func rescoreRoom(ctx context.Context, tx pgx.Tx, room RoomRow, wx *engine.Weather) (engine.EngineResult, []engine.Member, error) {
+// 回傳同次評分的輸入快照，供確認抽選沿用成員、舊版投票回應沿用同一組評分條件。
+func rescoreRoom(ctx context.Context, tx pgx.Tx, room RoomRow, wx *engine.Weather) (engine.EngineResult, engine.EngineInput, error) {
 	in := engine.EngineInput{CenterLat: room.CenterLat, CenterLng: room.CenterLng, Weather: wx,
 		Exploration: room.Exploration, CuisineFilter: room.CuisineFilter, AccessibilityMode: room.AccessibilityMode}
 	var batch pgx.Batch
@@ -28,20 +28,20 @@ func rescoreRoom(ctx context.Context, tx pgx.Tx, room RoomRow, wx *engine.Weathe
 	})
 	batch.Queue(loadVotesSQL, room.ID).Query(collectInto(&in.Votes, scanVotes))
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-		return engine.EngineResult{}, nil, fmt.Errorf("載入房間重算資料: %w", err)
+		return engine.EngineResult{}, in, fmt.Errorf("載入房間重算資料: %w", err)
 	}
 	if len(in.Members) == 0 {
-		return engine.EngineResult{}, nil, fmt.Errorf("載入成員: 房間無成員")
+		return engine.EngineResult{}, in, fmt.Errorf("載入成員: 房間無成員")
 	}
 	if err := loadScoringHistory(ctx, tx, &in); err != nil {
-		return engine.EngineResult{}, nil, err
+		return engine.EngineResult{}, in, err
 	}
 	in.Now, in.DepartNow = roomEvalMoment(room)
 	result := engine.Evaluate(in)
 	if err := updateScores(ctx, tx, room.ID, result); err != nil {
-		return engine.EngineResult{}, nil, fmt.Errorf("寫入候選: %w", err)
+		return engine.EngineResult{}, in, fmt.Errorf("寫入候選: %w", err)
 	}
-	return result, in.Members, nil
+	return result, in, nil
 }
 
 // Each callback consumes its own result before pgx advances to the next query.

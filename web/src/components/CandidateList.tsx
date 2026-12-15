@@ -16,6 +16,7 @@ type VotingProps = {
 }
 
 type PickingProps = {
+  pending?: ReadonlySet<string>
   isPicked: (rid: string) => boolean
   counts: Record<string, number>
   myCount: number
@@ -73,11 +74,12 @@ function VotingButtons({ restaurantId, voting }: { restaurantId: string; voting:
 
 function PickButton({ restaurantId, picking }: { restaurantId: string; picking: PickingProps }) {
   const picked = picking.isPicked(restaurantId)
+  const pending = picking.pending?.has(restaurantId) ?? false
   const pickCount = picking.counts[restaurantId] ?? 0
   return (
     <button type="button" aria-pressed={picked}
-      disabled={!picked && picking.myCount >= SHORTLIST_PICK_MAX}
-      className={`${ACTION_BTN} disabled:opacity-40 ${picked ? PRESSED_BTN : 'btn-quiet'}`}
+      aria-busy={pending} disabled={pending || (!picked && picking.myCount >= SHORTLIST_PICK_MAX)}
+      className={`${ACTION_BTN} transition-none ${pending ? 'disabled:opacity-100' : 'disabled:opacity-40'} ${picked ? PRESSED_BTN : 'btn-quiet'}`}
       onClick={() => picking.onToggle(restaurantId)}>
       圈選{pickCount > 0 ? `（${pickCount} 人）` : ''}
     </button>

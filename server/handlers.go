@@ -24,6 +24,7 @@ import (
 func buildRoutes(v *Verifier, pool *pgxpool.Pool, places places.PlacesProvider, weather WeatherProvider, rl *limiterStore) http.Handler {
 	// single-flight 狀態綁在路由實例上，避免跨測試/跨實例透過 process 全域耦合
 	var searchInFlight sync.Map
+	voting := &voteBatcher{pool: pool, weather: weather, pending: make(map[string]*voteBatch)}
 	mux := http.NewServeMux()
 	// Supabase signs this hook before a user/session exists; do not put it behind JWT middleware.
 	mux.Handle("POST /api/auth/before-user-created", newSignupHook(os.Getenv("SIGNUP_HOOK_SECRET"), net.DefaultResolver.LookupMX))
@@ -45,9 +46,7 @@ func buildRoutes(v *Verifier, pool *pgxpool.Pool, places places.PlacesProvider, 
 	api.HandleFunc("POST /api/rooms/{id}/edit-conditions", func(w http.ResponseWriter, r *http.Request) {
 		handleEditConditions(w, r, pool)
 	})
-	api.HandleFunc("POST /api/rooms/{id}/vote", func(w http.ResponseWriter, r *http.Request) {
-		handleVote(w, r, pool, weather)
-	})
+	api.HandleFunc("POST /api/rooms/{id}/vote", voting.handleVote)
 	api.HandleFunc("POST /api/rooms/{id}/draw", func(w http.ResponseWriter, r *http.Request) {
 		handleDraw(w, r, pool, weather)
 	})
@@ -200,7 +199,7 @@ func roomError(w http.ResponseWriter, err error, conflictMsg string) {
 	writeError(w, err, conflictMsg)
 }
 
-// 交易前只需確認成員與搜尋批次。castVote 在鎖內再次確認成員資格。
+// 交易前只需確認成員與搜尋批次。寫票時在鎖內再次確認成員資格。
 func votePreflight(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) (string, int64, bool) {
 	roomID, ok := roomIDFromPath(w, r)
 	if !ok {
@@ -289,31 +288,20 @@ func decodeVoteCommand(w http.ResponseWriter, r *http.Request) (VoteCommand, boo
 
 func writeVoteError(w http.ResponseWriter, err error) {
 	switch {
-	// 僅在 votePreflight 檢查後、投票交易取鎖前被退房的競態窗內可達；覆蓋率看不到，勿誤刪
-	case errors.Is(err, ErrNotMember):
-		jsonError(w, http.StatusForbidden, "你不是這場聚餐的成員")
+	case errors.Is(err, errVoteRescore):
+		serverError(w, err, "重算失敗，請稍後再試")
 	case errors.Is(err, ErrNotCandidate):
 		jsonError(w, http.StatusUnprocessableEntity, "這家餐廳不在這場聚餐的候選名單中")
 	case errors.Is(err, ErrVetoQuotaExceeded):
 		jsonError(w, http.StatusConflict,
 			fmt.Sprintf("否決額度已用完（每人在同一場聚餐最多 %d 個）", weights.VetoQuota))
 	default:
-		serverError(w, err, "資料庫錯誤，請稍後再試")
+		writeError(w, err, "聚餐不在投票階段")
 	}
 }
 
-// handleVote：spec §3（Task 0 修訂）— 投票/否決/收回的唯一入口（D15 領域命令）。
-//
-//	POST /vote {restaurant_id, kind: up|veto, op: cast|retract, version, compact?}
-//	     │ 單一交易
-//	     ▼
-//	SELECT … FOR UPDATE ─ 條件鎖：驗階段 + room row lock
-//	     │                           （序列化同房投票；draw 後回 409 — D2 防線）
-//	     ├─ castVote：成員與候選驗證+限額+冪等（vote.go）
-//	     └─ inline rescore（同交易讀取）→ updateScores → commit
-func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weather WeatherProvider) {
-	ctx := r.Context()
-	roomID, expectedSearchVersion, ok := votePreflight(w, r, pool)
+func (v *voteBatcher) handleVote(w http.ResponseWriter, r *http.Request) {
+	roomID, version, ok := votePreflight(w, r, v.pool)
 	if !ok {
 		return
 	}
@@ -322,45 +310,25 @@ func handleVote(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, weat
 	if !ok {
 		return
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
+	vote := &pendingVote{ctx: r.Context(), uid: UserID(r), version: version, cmd: req}
+	batch := v.submit(roomID, vote)
+	if batch == nil || r.Context().Err() != nil {
 		return
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// 只鎖房間。新增票、刪票 trigger 與重算差異各自發出 Realtime 通知。
-	room, err := scanRoom(tx.QueryRow(ctx,
-		`select `+roomColumns+` from rooms where id=$1 and status=$2 for update`, roomID, statusVoting))
-	if err != nil {
-		roomError(w, err, "聚餐不在投票階段")
+	if batch.err != nil {
+		writeVoteError(w, batch.err)
 		return
 	}
-	if room.SearchVersion != expectedSearchVersion || (req.Version != nil && *req.Version != room.SearchVersion) {
-		jsonError(w, http.StatusConflict, "搜尋批次已更新")
-		return
-	}
-	wx := loadWeatherCached(weather, room.CenterLat, room.CenterLng, roomEvalTime(room))
-	vetoesRemaining, err := castVote(ctx, tx, room.ID, UserID(r), req)
-	if err != nil {
-		writeVoteError(w, err)
-		return
-	}
-	// inline rescore（ADR-0003）：載入順序、baseline 與落盤細節見 rescoreRoom
-	result, _, err := rescoreRoom(ctx, tx, room, wx)
-	if err != nil {
-		serverError(w, err, "重算失敗，請稍後再試")
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		serverError(w, err, "資料庫錯誤，請稍後再試")
+	if vote.err != nil {
+		writeVoteError(w, vote.err)
 		return
 	}
 	if req.Compact {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	resp := resultJSON(result)
-	resp["vetoes_remaining"] = vetoesRemaining
+	resp := resultJSON(batch.resultFor(vote))
+	resp["vetoes_remaining"] = vote.remaining
 	jsonOK(w, resp)
 }
 

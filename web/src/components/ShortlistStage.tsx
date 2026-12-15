@@ -7,10 +7,11 @@ import { Spinner } from './icons'
 
 // 初選：每人圈選、圈選進度，以及房主的「修改條件／取消初選／開始投票」操作列。
 // 回傳 fragment：操作列必須是階段區塊的直接子元素（ACTION_BAR）
-export function ShortlistStage({ candidates, members, shortlistPicks, picksByMember, myUserId, isHost, actions }: {
+export function ShortlistStage({ candidates, members, shortlistPicks, pendingPickIds, picksByMember, myUserId, isHost, actions }: {
   candidates: CandidateRow[]
   members: MemberRow[]
   shortlistPicks: ShortlistPickRow[]
+  pendingPickIds: ReadonlySet<string>
   // 每人圈了幾家（只算仍是 kept 的候選，keptPickCounts）
   picksByMember: Record<string, number>
   myUserId: string
@@ -18,6 +19,7 @@ export function ShortlistStage({ candidates, members, shortlistPicks, picksByMem
   actions: RoomActions
 }) {
   const { editingConditions, startingVoting, shortlistBusy } = actions
+  const busy = editingConditions || startingVoting || shortlistBusy || pendingPickIds.size > 0
   const shortlistUnfinished = membersBelowMin(members, picksByMember)
   return (
     <>
@@ -27,6 +29,7 @@ export function ShortlistStage({ candidates, members, shortlistPicks, picksByMem
       <CandidateList rows={candidates} picking={{
         isPicked: rid => hasMyPick(shortlistPicks, myUserId, rid),
         counts: pickCounts(shortlistPicks),
+        pending: pendingPickIds,
         myCount: picksByMember[myUserId] ?? 0,
         onToggle: actions.onTogglePick,
       }} />
@@ -39,18 +42,18 @@ export function ShortlistStage({ candidates, members, shortlistPicks, picksByMem
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <button type="button" className="btn btn-secondary w-full"
-                disabled={editingConditions || startingVoting || shortlistBusy}
+                disabled={busy}
                 aria-busy={editingConditions} onClick={actions.askEditConditions}>
                 {editingConditions ? <><Spinner className="h-5 w-5" />處理中…</> : '修改條件'}
               </button>
               <button type="button" className="btn btn-quiet w-full"
-                disabled={shortlistBusy || startingVoting || editingConditions}
+                disabled={busy}
                 aria-busy={shortlistBusy} onClick={actions.askCancelShortlist}>
                 {shortlistBusy ? <><Spinner className="h-5 w-5" />處理中…</> : '取消初選'}
               </button>
             </div>
             <button type="button" className="btn btn-primary w-full"
-              disabled={shortlistUnfinished > 0 || startingVoting || editingConditions || shortlistBusy}
+              disabled={shortlistUnfinished > 0 || busy}
               aria-busy={startingVoting} onClick={actions.onStartVoting}>
               {startVotingButtonContent(startingVoting, shortlistUnfinished)}
             </button>

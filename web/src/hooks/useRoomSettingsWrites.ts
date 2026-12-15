@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { startTransition, useEffect, useOptimistic, useRef, useState } from 'react'
 import { buildMealTimeISO } from '../lib/mealTime'
 import { supabase } from '../lib/supabase'
 import type { Room } from '../lib/types'
@@ -6,6 +6,7 @@ import type { Room } from '../lib/types'
 const MEAL_TIME_DEBOUNCE_MS = 400
 
 type RoomSettingPatch = Partial<Pick<Room, 'exploration' | 'meal_time' | 'cuisine_filter' | 'accessibility_mode'>>
+type ModePatch = Omit<RoomSettingPatch, 'meal_time'>
 
 type WriteOutcome = {
   ok: boolean
@@ -36,7 +37,9 @@ async function writeRoomPatch(roomId: string, patch: RoomSettingPatch): Promise<
 }
 
 function useMealTimeDraft(room: Room | null) {
-  const [editingCustom, setEditingCustom] = useState(false)
+  // 自訂時間只開啟編輯器，尚未送出。較早的「馬上出發」回應不能將它關掉。
+  const [choice, setEditingCustom] = useState<boolean | null>(null)
+  const editingCustom = choice ?? Boolean(room?.meal_time)
   const [draftHH, setDraftHH] = useState('')
   const [draftMM, setDraftMM] = useState('')
   const durableMealTime = useRef<string | null>(room?.meal_time ?? null)
@@ -44,6 +47,7 @@ function useMealTimeDraft(room: Room | null) {
 
   useEffect(() => {
     const { hh, mm } = splitMealTimeDraft(room?.meal_time ?? null)
+    setEditingCustom(current => current === Boolean(room?.meal_time) ? null : current)
     setDraftHH(hh)
     setDraftMM(mm)
   }, [room?.meal_time])
@@ -63,7 +67,6 @@ function useMealTimeDraft(room: Room | null) {
     if (generation <= durableMealTimeGeneration.current) return
     durableMealTimeGeneration.current = generation
     durableMealTime.current = iso
-    if (iso === null) showMealTime(null)
   }
 
   return {
@@ -99,16 +102,46 @@ function initialWriteQueueState() {
   }
 }
 
-export function useRoomSettingsWrites(room: Room | null, { setActionError }: {
+function takePendingMealTime(state: ReturnType<typeof initialWriteQueueState>) {
+  clearTimeout(state.timer)
+  state.timer = undefined
+  const pending = state.pendingMealTime
+  state.pendingMealTime = null
+  return pending
+}
+
+function useModePreview(room: Room | null, refetch: () => Promise<void>) {
+  const latest = useRef<Promise<boolean> | null>(null)
+  // 只預覽房主的選項。搜尋仍以已確認的房間和寫入佇列為準。
+  const [preview, showMode] = useOptimistic(room, (current, change: { source: Room; patch: ModePatch }) =>
+    current?.status === 'lobby' && current.id === change.source.id &&
+    current.search_version === change.source.search_version && current.host_id === change.source.host_id
+      ? { ...current, ...change.patch } : current)
+
+  function previewMode(patch: ModePatch, saved: Promise<boolean>) {
+    if (!room) return
+    latest.current = saved
+    startTransition(async () => {
+      showMode({ source: room, patch })
+      await saved
+      // 快速切換只在隊尾補抓，保留最新預覽到伺服器確認。
+      if (latest.current === saved) await refetch().catch(() => undefined)
+    })
+  }
+  return { preview, previewMode }
+}
+
+export function useRoomSettingsWrites(room: Room | null, { setActionError, refetch }: {
   setActionError: (message: string) => void
+  refetch: () => Promise<void>
 }) {
   const [roomSettingsBlocked, setRoomSettingsBlocked] = useState(false)
   const mealDraft = useMealTimeDraft(room)
   const state = useRef(initialWriteQueueState())
+  const { preview, previewMode } = useModePreview(room, refetch)
 
   useEffect(() => () => {
-    clearTimeout(state.current.timer)
-    state.current.timer = undefined
+    takePendingMealTime(state.current)
   }, [])
 
   function updateGate() {
@@ -146,20 +179,19 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError }: {
   }
 
   function enqueuePendingMealTime() {
-    clearTimeout(state.current.timer)
-    state.current.timer = undefined
-    const pending = state.current.pendingMealTime
+    const pending = takePendingMealTime(state.current)
     if (!pending) return state.current.chain
-    state.current.pendingMealTime = null
     return enqueueRoomWrite(pending.generation, { meal_time: pending.iso }, '用餐時間更新失敗', () => {
       if (pending.generation === state.current.mealTimeGeneration) mealDraft.showMealTime(mealDraft.durableMealTime.current)
     })
   }
 
-  function saveRoomSetting(patch: Partial<Pick<Room, 'exploration' | 'cuisine_filter' | 'accessibility_mode'>>, errorMessage: string) {
+  function saveRoomSetting(patch: ModePatch, errorMessage: string) {
     void enqueuePendingMealTime()
     setActionError('')
-    return enqueueRoomWrite(++state.current.generation, patch, errorMessage)
+    const saved = enqueueRoomWrite(++state.current.generation, patch, errorMessage)
+    previewMode(patch, saved)
+    return saved
   }
 
   async function flushRoomWrites() {
@@ -170,14 +202,13 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError }: {
   }
 
   function cancelPendingMealTime() {
-    clearTimeout(state.current.timer)
-    state.current.timer = undefined
-    state.current.pendingMealTime = null
+    takePendingMealTime(state.current)
     updateGate()
   }
 
   function saveMealTime(iso: string | null) {
     setActionError('')
+    if (iso === null) mealDraft.setEditingCustom(false)
     cancelPendingMealTime()
     const generation = ++state.current.generation
     state.current.mealTimeGeneration = generation
@@ -194,7 +225,7 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError }: {
   }
 
   return {
-    saveRoomSetting, saveMealTime, updateMealTime, cancelPendingMealTime, flushRoomWrites, roomSettingsBlocked,
+    preview, saveRoomSetting, saveMealTime, updateMealTime, cancelPendingMealTime, flushRoomWrites, roomSettingsBlocked,
     editingCustom: mealDraft.editingCustom, setEditingCustom: mealDraft.setEditingCustom,
     draftHH: mealDraft.draftHH, setDraftHH: mealDraft.setDraftHH, draftMM: mealDraft.draftMM, setDraftMM: mealDraft.setDraftMM,
   }
