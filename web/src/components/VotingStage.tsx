@@ -8,7 +8,7 @@ import { Alert, Spinner } from './icons'
 // 投票：候選清單（贊成／否決）、候選全滅的死路說明、房主的投票進度與「啟動轉盤」操作列。
 // 回傳 fragment：操作列必須是階段區塊的直接子元素（ACTION_BAR）
 export function VotingStage({ candidates, keptCount, members, votesByMember, hasMyVote, ups, vetoesRemaining,
-  isHost, actions }: {
+  pendingVoteIds, isHost, actions }: {
   candidates: CandidateRow[]
   keptCount: number
   members: MemberRow[]
@@ -16,6 +16,7 @@ export function VotingStage({ candidates, keptCount, members, votesByMember, has
   hasMyVote: (rid: string, kind: 'up' | 'veto') => boolean
   ups: Record<string, number>
   vetoesRemaining: number
+  pendingVoteIds: ReadonlySet<string>
   isHost: boolean
   actions: RoomActions
 }) {
@@ -23,7 +24,7 @@ export function VotingStage({ candidates, keptCount, members, votesByMember, has
   return (
     <>
       <CandidateList rows={candidates}
-        voting={{ hasMyVote, ups, vetoesRemaining, onToggle: actions.onToggleVote }} />
+        voting={{ hasMyVote, ups, vetoesRemaining, pending: pendingVoteIds, onToggle: actions.onToggleVote }} />
       {keptCount > 0 ? null : (
         // D16：「全否決」和「全打烊」是兩種死路——用結構化 exclusion_kinds 分辨（deadEnd.ts）
         <p role="status" className="banner bg-warn-soft text-warn">
@@ -41,7 +42,7 @@ export function VotingStage({ candidates, keptCount, members, votesByMember, has
             {members.filter(m => (votesByMember[m.user_id] ?? 0) > 0).length}/{members.length} 人已投票
           </p>
           <button type="button" className="btn btn-primary w-full"
-            disabled={keptCount === 0 || pendingAction !== null}
+            disabled={keptCount === 0 || pendingAction !== null || pendingVoteIds.size > 0}
             aria-busy={pendingAction === 'draw'} onClick={actions.onDraw}>
             {pendingAction === 'draw' ? <><Spinner className="h-5 w-5" />抽選中…</> : '啟動轉盤'}
           </button>

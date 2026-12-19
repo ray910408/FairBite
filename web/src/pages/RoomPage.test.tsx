@@ -143,6 +143,7 @@ function roomState(room: Partial<Room> | null, over: Partial<RoomState> = {}): R
     room: room && makeRoom(room), members: [hostMember, guestMember()], candidates: [], draw: null,
     locationVotes: [], shortlistVotes: [], shortlistPicks: [], myUserId: HOST, connected: true,
     pendingPickIds: new Set<string>(),
+    pendingVoteIds: new Set<string>(),
     notFound: false, loadError: false, refetch: vi.fn(async () => {}),
     toggleVote: vi.fn(async () => null), togglePick: vi.fn(async () => null),
     hasMyVote: () => false, ups: {}, vetoesRemaining: 2, votesByMember: {}, ...over,
@@ -471,6 +472,27 @@ describe('RoomPage 抽選與待確認', () => {
     await act(async () => reload.resolve())
     expect(button('啟動轉盤').disabled).toBe(false)
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('投票送出中只鎖定該店的投票鈕和房主的啟動轉盤', async () => {
+    await renderRoom(inStage('voting', HOST, { pendingVoteIds: new Set(['r1']) }))
+    const vote = (name: string, label: RegExp) =>
+      within(candidateRow(name)).getByRole<HTMLButtonElement>('button', { name: label })
+    expect(vote('店r1', /^贊成/).disabled).toBe(true)
+    expect(vote('店r1', /^贊成/).getAttribute('aria-busy')).toBe('true')
+    expect(vote('店r1', /^否決/).disabled).toBe(true)
+    expect(vote('店r2', /^贊成/).disabled).toBe(false)
+    expect(vote('店r2', /^否決/).disabled).toBe(false)
+    expect(button('啟動轉盤').disabled).toBe(true)
+  })
+
+  it('否決送出中，就地的收回否決也擋重送', () => {
+    render(<CandidateList rows={[candidate('b', { probability: null, status: 'excluded', exclusion_kinds: ['veto'],
+      exclusion_reason: '遭 小明 否決（可收回）' })]} voting={{ hasMyVote: (_rid, kind) => kind === 'veto', ups: {},
+      vetoesRemaining: 1, pending: new Set(['b']), onToggle: vi.fn() }} />)
+    const retract = within(screen.getByTestId('vetoed-row')).getByRole<HTMLButtonElement>('button', { name: '收回否決' })
+    expect(retract.disabled).toBe(true)
+    expect(retract.getAttribute('aria-busy')).toBe('true')
   })
 
   it('投票中只有房主看得到啟動轉盤', async () => {
@@ -1447,7 +1469,8 @@ describe('初選（Shortlist）', () => {
     const vote = screen.getByRole<HTMLInputElement>('checkbox', { name: '我想先初選' })
     fireEvent.click(vote)
     expect(vote.checked).toBe(true)
-    expect(vote.disabled).toBe(true)
+    expect(vote.disabled).toBe(false)
+    expect(vote.getAttribute('aria-disabled')).toBe('true')
     expect(button('開始投票').disabled).toBe(true)
     expect(screen.getByText(/^目前 1\/2 票/)).toBeTruthy()
     push({ ...state, shortlistVotes: [{ room_id: 'room-1', user_id: HOST }] })
@@ -1455,7 +1478,7 @@ describe('初選（Shortlist）', () => {
     push(state)
     await act(async () => sent.resolve('表決失敗'))
     expect(vote.checked).toBe(false)
-    expect(vote.disabled).toBe(false)
+    expect(vote.getAttribute('aria-disabled')).toBe('false')
     expect(screen.getByText(/^目前 0\/2 票/)).toBeTruthy()
     expect(alertText()).toBe('表決失敗')
   })
@@ -1484,12 +1507,25 @@ describe('初選（Shortlist）', () => {
     expect(alertText()).toBe('初選表決成功，但重新載入失敗，請重新整理頁面')
   })
 
-  // 驗到的是 checkbox 的 disabled，不是 runAction 的 ref 鎖：受控 input 的事件一結束 React 就同步重繪，
+  // 送出次數分辨不出 aria-disabled 的忽略點擊：第二下沒被忽略也會被 runAction 的 ref 鎖擋下，畫面上卻翻回未勾
+  it('初選表決送出中再點一下：忽略點擊，勾選和票數維持送出的意向', async () => {
+    const sent = deferred<null>()
+    vi.mocked(api.voteShortlist).mockReturnValueOnce(sent.promise)
+    await renderRoom(shortlist('candidates'))
+    const box = screen.getByRole<HTMLInputElement>('checkbox', { name: '我想先初選' })
+    await act(async () => { box.click(); box.click() })
+    expect(api.voteShortlist).toHaveBeenCalledOnce()
+    expect(box.checked).toBe(true)
+    expect(screen.getByText(/^目前 1\/2 票/)).toBeTruthy()
+    await act(async () => sent.resolve(null))
+  })
+
+  // 只數送出次數。改地點表決驗到的是 checkbox 的 disabled：受控 input 的事件一結束 React 就同步重繪，
   // 第二下打在已停用的 checkbox 上。ref 鎖由按鈕觸發的連點測試把關（開始投票、啟動轉盤、修改條件）
   it.each([
     ['初選表決', 'candidates', '我想先初選', 'voteShortlist'],
     ['改地點表決', 'voting', '我想換地點', 'voteLocation'],
-  ] as const)('%s 連點兩下只送一次（第二下時 checkbox 已停用）', async (_label, status, name, send) => {
+  ] as const)('%s 連點兩下只送一次（第二下時 checkbox 已鎖住）', async (_label, status, name, send) => {
     await renderRoom(shortlist(status))
     const box = screen.getByRole('checkbox', { name })
     await act(async () => { box.click(); box.click() })

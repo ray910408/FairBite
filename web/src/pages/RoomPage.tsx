@@ -77,6 +77,7 @@ type StageContentProps = {
   shortlistVotes: ShortlistVoteRow[]
   shortlistPicks: ShortlistPickRow[]
   pendingPickIds: ReadonlySet<string>
+  pendingVoteIds: ReadonlySet<string>
   picksByMember: Record<string, number>
   votesByMember: Record<string, number>
   hasMyVote: (cid: string, kind: 'up' | 'veto') => boolean
@@ -164,7 +165,8 @@ function RoomStageContent(props: StageContentProps) {
       )}
       {room.status === 'voting' && (
         <VotingStage candidates={candidates} keptCount={keptCount} members={members} votesByMember={props.votesByMember}
-          hasMyVote={props.hasMyVote} ups={props.ups} vetoesRemaining={props.vetoesRemaining} isHost={isHost} actions={actions} />
+          hasMyVote={props.hasMyVote} ups={props.ups} vetoesRemaining={props.vetoesRemaining}
+          pendingVoteIds={props.pendingVoteIds} isHost={isHost} actions={actions} />
       )}
       {inDrawStage && <RoomDrawStage props={props} onRedraw={handleRedraw} />}
     </>
@@ -296,7 +298,7 @@ export default function RoomPage() {
               draw={draw} currentDraw={currentDraw} spun={spun} onSpun={() => setSpun(true)}
               locationVotes={roomState.locationVotes} shortlistVotes={roomState.shortlistVotes}
               shortlistPicks={roomState.shortlistPicks} picksByMember={picksByMember}
-              pendingPickIds={roomState.pendingPickIds}
+              pendingPickIds={roomState.pendingPickIds} pendingVoteIds={roomState.pendingVoteIds}
               votesByMember={roomState.votesByMember} hasMyVote={roomState.hasMyVote} ups={roomState.ups}
               vetoesRemaining={roomState.vetoesRemaining} settings={settings} search={search} actions={actions}
               finishing={finishRequested && leaveChecking} askConfirm={askConfirm}
