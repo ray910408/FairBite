@@ -2,9 +2,10 @@
 import { act, renderHook } from '@testing-library/react'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import type { Room, ShortlistPickRow } from '../lib/types'
+import type { Room, ShortlistPickRow, VoteRow } from '../lib/types'
 import { deferred } from '../test/dom'
 import { pickShortlist, voteRoom } from '../lib/api'
+import { VETO_QUOTA } from '../lib/votes'
 import { useRoom } from './useRoom'
 
 vi.mock('../lib/api', () => ({ voteRoom: vi.fn(), pickShortlist: vi.fn() }))
@@ -16,10 +17,11 @@ vi.mock('../lib/api', () => ({ voteRoom: vi.fn(), pickShortlist: vi.fn() }))
 type RoomsReply = { data: Room | null; error: { code: string } | null }
 
 const mocks = vi.hoisted(() => {
-  const state = { room: null as unknown, roomsReplies: [] as Promise<RoomsReply>[], picks: [] as ShortlistPickRow[] }
+  const state = { room: null as unknown, roomsReplies: [] as Promise<RoomsReply>[], picks: [] as ShortlistPickRow[],
+    votes: [] as VoteRow[] }
   const rpc = vi.fn((_name: string, _args: { p_room_id: string }) => ({
     abortSignal: () => (state.roomsReplies.shift() ?? Promise.resolve({ data: state.room, error: null }))
-      .then(({ data, error }) => ({ data: data ? { room: data, members: [], candidates: [], draw: null, votes: [],
+      .then(({ data, error }) => ({ data: data ? { room: data, members: [], candidates: [], draw: null, votes: state.votes,
         locationVotes: [], shortlistVotes: [], shortlistPicks: state.picks } : null, error })),
   }))
   // Realtime：記下每個 channel 各表的 postgres_changes handler 與 subscribe 的狀態回呼，測試拿來推事件
@@ -114,7 +116,9 @@ beforeEach(() => {
   vi.useFakeTimers()
   mocks.state.room = null
   mocks.state.picks = []
+  mocks.state.votes = []
   vi.mocked(pickShortlist).mockReset()
+  vi.mocked(voteRoom).mockReset()
   mocks.state.roomsReplies.length = 0
   mocks.channels.length = 0
   mocks.channel.mockClear()
@@ -406,6 +410,8 @@ describe('useRoom 快照與延遲回應', () => {
     expect(voteRoom).toHaveBeenCalledWith('room-1', { restaurantId: 'r1', kind: 'up', op: 'cast', version: 0 })
     mocks.state.room = { ...room('voting', 1), search_version: 1 }
     await act(() => result.current.refetch())
+    expect(result.current.pendingVoteIds.size).toBe(0)
+    expect(result.current.ups.r1).toBeUndefined()
     await act(async () => { old.resolve(null); await request })
     expect(result.current.room?.search_version).toBe(1)
     expect(result.current.hasMyVote('r1', 'up')).toBe(false)
@@ -511,6 +517,53 @@ describe('useRoom 快照與延遲回應', () => {
     await act(async () => { await result.current.toggleVote('r1', 'up') })
     expect(rounds()).toBe(2)
     expect(result.current.room?.status).toBe('pending')
+  })
+
+  it('投票送出前就顯示，擋同店重送，不同店可同時送，失敗只撤回該店', async () => {
+    const { result } = await mountRoom()
+    const up = deferred<string>()
+    const veto = deferred<null>()
+    vi.mocked(voteRoom).mockReturnValueOnce(up.promise).mockReturnValueOnce(veto.promise)
+    let a!: Promise<string | null>
+    let b!: Promise<string | null>
+    act(() => {
+      a = result.current.toggleVote('r1', 'up')
+      void result.current.toggleVote('r1', 'up')
+      b = result.current.toggleVote('r2', 'veto')
+    })
+    expect(voteRoom).toHaveBeenCalledTimes(2)
+    expect(result.current.hasMyVote('r1', 'up')).toBe(true)
+    expect(result.current.ups.r1).toBe(1)
+    expect(result.current.vetoesRemaining).toBe(VETO_QUOTA - 1)
+    expect(result.current.votesByMember.me).toBe(2)
+    expect(result.current.pendingVoteIds).toEqual(new Set(['r1', 'r2']))
+    await act(async () => { veto.resolve(null); await b })
+    expect(result.current.pendingVoteIds).toEqual(new Set(['r1']))
+    await act(async () => { up.resolve('投票失敗'); expect(await a).toBe('投票失敗') })
+    expect(result.current.hasMyVote('r1', 'up')).toBe(false)
+    expect(result.current.ups.r1).toBeUndefined()
+    expect(result.current.hasMyVote('r2', 'veto')).toBe(true)
+    expect(result.current.pendingVoteIds.size).toBe(0)
+    expect(rounds()).toBe(1)
+  })
+
+  it('投票途中有其他快照抵達，保留預覽到提交後補抓，不重複計票', async () => {
+    const { result } = await mountRoom()
+    const sent = deferred<null>()
+    vi.mocked(voteRoom).mockReturnValueOnce(sent.promise)
+    let request!: Promise<string | null>
+    act(() => { request = result.current.toggleVote('r1', 'up') })
+    mocks.state.room = room('voting', 2)
+    await act(() => result.current.refetch())
+    expect(result.current.ups.r1).toBe(1)
+    const refresh = nextRooms()
+    sent.resolve(null)
+    await advance(0)
+    expect(result.current.pendingVoteIds.has('r1')).toBe(true)
+    mocks.state.votes = [{ room_id: 'room-1', user_id: 'me', restaurant_id: 'r1', kind: 'up' }]
+    await act(async () => { refresh.resolve(found(room('voting', 3))); await request })
+    expect(result.current.pendingVoteIds.size).toBe(0)
+    expect(result.current.ups.r1).toBe(1)
   })
 
   it('同一份快照上仍會即時反映投票和收回', async () => {

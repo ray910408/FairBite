@@ -9,54 +9,77 @@ import { applyVoteMirror } from '../lib/votes'
 type SnapshotState = {
   snapshot: RoomSnapshot | null
   pendingPicks: PickIntent[]
+  pendingVotes: VoteIntent[]
   loadError: boolean
   notFound: boolean
 }
 
 export type PickIntent = { source: Room; pick: ShortlistPickRow; op: 'cast' | 'retract' }
+export type VoteIntent = { source: Room; vote: VoteRow; op: 'cast' | 'retract' }
 
 type Change =
   | { type: 'loaded'; snapshot: RoomSnapshot | null }
   | { type: 'failed' }
-  | { type: 'vote'; source: Room; vote: VoteRow; op: 'cast' | 'retract' }
+  | { type: 'voting'; intent: VoteIntent }
+  | { type: 'voted'; intent: VoteIntent; ok: boolean }
   | { type: 'picking'; intent: PickIntent }
   | { type: 'picked'; intent: PickIntent; ok: boolean }
+
+function sameRound(prev: Room | undefined, next: Room | undefined, status: Room['status']): boolean {
+  return next?.status === status && prev?.status === status &&
+    next.id === prev.id && next.search_version === prev.search_version
+}
 
 function loadSnapshot(state: SnapshotState, snapshot: RoomSnapshot | null): SnapshotState {
   const next = snapshot?.room
   const prev = state.snapshot?.room
   // 取消後重開初選可能沿用 search_version，離開階段就丟棄舊的預覽。
-  const sameRound = next?.status === 'shortlisting' && prev?.status === 'shortlisting' &&
-    next.id === prev.id && next.search_version === prev.search_version
-  return { snapshot, pendingPicks: sameRound ? state.pendingPicks : [],
+  return { snapshot,
+    pendingPicks: sameRound(prev, next, 'shortlisting') ? state.pendingPicks : [],
+    pendingVotes: sameRound(prev, next, 'voting') ? state.pendingVotes : [],
     loadError: false, notFound: snapshot === null }
 }
 
-function roomReducer(state: SnapshotState, change: Change): SnapshotState {
-  if (change.type === 'loaded') return loadSnapshot(state, change.snapshot)
-  if (change.type === 'failed') return { ...state, loadError: true, notFound: false }
+// 每次 RPC 都產生新的 room 物件。收到更新的快照後，舊 HTTP 回應不得再修改它，
+// 包含同輪取消初選後再進初選（search_version 不變）。
+function reduceVote(state: SnapshotState, change: Extract<Change, { type: 'voting' | 'voted' }>): SnapshotState {
+  const { snapshot } = state
+  if (change.type === 'voting') {
+    return snapshot?.room === change.intent.source
+      ? { ...state, pendingVotes: [...state.pendingVotes, change.intent] } : state
+  }
+  if (!snapshot || !state.pendingVotes.includes(change.intent)) return state
+  const pendingVotes = state.pendingVotes.filter(v => v !== change.intent)
+  const { source, vote, op } = change.intent
+  if (!change.ok || snapshot.room !== source) return { ...state, pendingVotes }
+  const votes = applyVoteMirror(snapshot.votes, vote, op)
+  return { ...state, pendingVotes, snapshot: { ...snapshot, votes } }
+}
+
+function reducePick(state: SnapshotState, change: Extract<Change, { type: 'picking' | 'picked' }>): SnapshotState {
   const { snapshot } = state
   if (change.type === 'picking') {
     return snapshot?.room === change.intent.source
       ? { ...state, pendingPicks: [...state.pendingPicks, change.intent] } : state
   }
-  if (change.type === 'picked') {
-    if (!snapshot || !state.pendingPicks.includes(change.intent)) return state
-    const pendingPicks = state.pendingPicks.filter(p => p !== change.intent)
-    const { source, pick, op } = change.intent
-    if (!change.ok || snapshot.room !== source) return { ...state, pendingPicks }
-    const shortlistPicks = applyPickMirror(snapshot.shortlistPicks, pick, op)
-    return { ...state, pendingPicks, snapshot: { ...snapshot, shortlistPicks } }
-  }
-  // 每次 RPC 都產生新的 room 物件。收到更新的快照後，舊 HTTP 回應不得再修改它，
-  // 包含同輪取消初選後再進初選（search_version 不變）。
-  if (!snapshot || snapshot.room !== change.source) return state
-  const votes = applyVoteMirror(snapshot.votes, change.vote, change.op)
-  return { ...state, snapshot: { ...snapshot, votes } }
+  if (!snapshot || !state.pendingPicks.includes(change.intent)) return state
+  const pendingPicks = state.pendingPicks.filter(p => p !== change.intent)
+  const { source, pick, op } = change.intent
+  if (!change.ok || snapshot.room !== source) return { ...state, pendingPicks }
+  const shortlistPicks = applyPickMirror(snapshot.shortlistPicks, pick, op)
+  return { ...state, pendingPicks, snapshot: { ...snapshot, shortlistPicks } }
+}
+
+function roomReducer(state: SnapshotState, change: Change): SnapshotState {
+  if (change.type === 'loaded') return loadSnapshot(state, change.snapshot)
+  if (change.type === 'failed') return { ...state, loadError: true, notFound: false }
+  if (change.type === 'voting' || change.type === 'voted') return reduceVote(state, change)
+  return reducePick(state, change)
 }
 
 export function useRoomSnapshot(roomId: string) {
-  const [state, dispatch] = useReducer(roomReducer, { snapshot: null, pendingPicks: [], loadError: false, notFound: false })
+  const [state, dispatch] = useReducer(roomReducer,
+    { snapshot: null, pendingPicks: [], pendingVotes: [], loadError: false, notFound: false })
   const refetchGen = useRef(0)
   const lastDone = useRef({ gen: 0, outcome: Promise.resolve() })
   const refetchWaiters = useRef<Array<(outcome: Promise<void>) => void>>([])

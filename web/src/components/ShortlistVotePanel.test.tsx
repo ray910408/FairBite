@@ -21,8 +21,9 @@ it('shows the shortlist checkbox, the pick rule and a strict-majority tally', ()
   expect(html).not.toContain('disabled=""')
 })
 
-it('disables the checkbox while a vote is in flight', () => {
+it('locks the checkbox without greying it out while a vote is in flight', () => {
   const html = renderToStaticMarkup(<ShortlistVotePanel {...props} wantShortlist={false} busy />)
   expect(html).toContain('aria-checked="false"')
-  expect(html).toContain('disabled=""')
+  expect(html).toContain('aria-disabled="true"')
+  expect(html).not.toContain('disabled=""')
 })

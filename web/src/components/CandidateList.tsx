@@ -12,6 +12,7 @@ type VotingProps = {
   hasMyVote: (rid: string, kind: 'up' | 'veto') => boolean
   ups: Record<string, number>
   vetoesRemaining: number
+  pending?: ReadonlySet<string>
   onToggle: (restaurantId: string, kind: 'up' | 'veto') => void
 }
 
@@ -41,7 +42,9 @@ function VetoedCandidateBody({ c, ci, voting }: { c: CandidateRow; ci: number; v
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
         <span className="mr-auto text-xs">{c.exclusion_reason}</span>
         {voting.hasMyVote(c.restaurant_id, 'veto') && (
-          <button type="button" className={`${ACTION_BTN} btn-quiet`}
+          <button type="button" aria-busy={voting.pending?.has(c.restaurant_id) ?? false}
+            disabled={voting.pending?.has(c.restaurant_id) ?? false}
+            className={`${ACTION_BTN} btn-quiet disabled:opacity-100`}
             onClick={() => voting.onToggle(c.restaurant_id, 'veto')}>
             收回否決
           </button>
@@ -55,16 +58,19 @@ function VotingButtons({ restaurantId, voting }: { restaurantId: string; voting:
   const upVoted = voting.hasMyVote(restaurantId, 'up')
   const vetoed = voting.hasMyVote(restaurantId, 'veto')
   const upCount = voting.ups[restaurantId] ?? 0
+  // 送出中維持預覽的外觀，只擋重送；額度用完的否決鈕維持淡色
+  const pending = voting.pending?.has(restaurantId) ?? false
+  const vetoBlocked = !vetoed && voting.vetoesRemaining <= 0
   return (
     <div className="flex flex-wrap justify-end gap-1.5">
-      <button type="button" aria-pressed={upVoted}
-        className={`${ACTION_BTN} ${upVoted ? PRESSED_BTN : 'btn-quiet'}`}
+      <button type="button" aria-pressed={upVoted} aria-busy={pending} disabled={pending}
+        className={`${ACTION_BTN} disabled:opacity-100 ${upVoted ? PRESSED_BTN : 'btn-quiet'}`}
         onClick={() => voting.onToggle(restaurantId, 'up')}>
         贊成{upCount > 0 ? `（${upCount}）` : ''}
       </button>
-      <button type="button" aria-pressed={vetoed}
-        disabled={!vetoed && voting.vetoesRemaining <= 0}
-        className={`${ACTION_BTN} btn-quiet text-danger disabled:opacity-40`}
+      <button type="button" aria-pressed={vetoed} aria-busy={pending}
+        disabled={pending || vetoBlocked}
+        className={`${ACTION_BTN} btn-quiet text-danger ${pending && !vetoBlocked ? 'disabled:opacity-100' : 'disabled:opacity-40'}`}
         onClick={() => voting.onToggle(restaurantId, 'veto')}>
         否決
       </button>
