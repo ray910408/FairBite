@@ -264,6 +264,10 @@ jobs:
 
   deploy:
     needs: build
+    # 一定要寫：CI 觸發時 verify 是 skipped，預設的 success() 會往上看到它，連這個 job 一起略過
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
