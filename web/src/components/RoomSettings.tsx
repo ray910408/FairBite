@@ -33,7 +33,8 @@ export function RoomSettingsSummary({ room }: { room: Room }) {
 
 export function MealTimeSetting({ room, searching, settings }: SettingProps) {
   const { editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM } = settings
-  const [hh, mm] = draftHH && draftMM ? [draftHH, draftMM] : nextMealSlot()
+  const shownTime = () => draftHH && draftMM ? [draftHH, draftMM] : nextMealSlot()
+  const [hh, mm] = shownTime()
 
   function pick(nextHH: string, nextMM: string) {
     setDraftHH(nextHH)
@@ -55,8 +56,10 @@ export function MealTimeSetting({ room, searching, settings }: SettingProps) {
             onClick={() => {
               if (editingCustom) return
               setEditingCustom(true)
-              // 滾輪一打開就停在某個時刻，立刻存起來，畫面上的時間才是真的設定
-              pick(hh, mm)
+              // 滾輪一打開就停在某個時刻，立刻存起來，畫面上的時間才是真的設定。
+              // 按下才算：上次 render 算的刻度可能剛過，會被當成明天
+              const [nowHH, nowMM] = shownTime()
+              pick(nowHH, nowMM)
             }}>
             自訂時間
           </button>

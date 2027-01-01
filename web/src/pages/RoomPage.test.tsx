@@ -248,6 +248,44 @@ describe('RoomPage 用餐時間草稿', () => {
       { meal_time: new Date(2026, 7, 13, 18, 5).toISOString() }, { count: 'exact' })
   })
 
+  it('畫面放到刻度過了才按自訂時間，起點是按下當時的下一格，不會變成明天', async () => {
+    vi.setSystemTime(new Date(2026, 7, 13, 18, 4, 59))
+    await renderRoom(lobby())
+    vi.setSystemTime(new Date(2026, 7, 13, 18, 5, 1))
+    fireEvent.click(button('自訂時間'))
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    await settle()
+    expect(mocks.update).toHaveBeenCalledWith('rooms',
+      { meal_time: new Date(2026, 7, 13, 18, 10).toISOString() }, { count: 'exact' })
+  })
+
+  it('別的分頁改了用餐時間：只有其他設定在寫入時照樣更新滾輪', async () => {
+    vi.setSystemTime(new Date(2026, 7, 13, 12, 0))
+    const mode = deferred<WriteResult>()
+    mocks.roomsWrite.mockReturnValueOnce(mode.promise)
+    const state = lobby({ room: makeRoom({ meal_time: new Date(2026, 7, 13, 18, 0).toISOString() }) })
+    await renderRoom(state)
+    fireEvent.click(button('多試新店'))
+    push({ ...state, room: makeRoom({ meal_time: new Date(2026, 7, 13, 21, 30).toISOString() }) })
+    expect(wheelTime()).toEqual(['21', '30'])
+    await act(async () => mode.resolve({ error: null, count: 1 })) // 不收尾會卡住之後每個測試的 transition
+  })
+
+  it('別的分頁在用餐時間寫入途中改了時間：寫完後滾輪對齊房間的時間', async () => {
+    vi.setSystemTime(new Date(2026, 7, 13, 12, 0))
+    const saved = deferred<WriteResult>()
+    mocks.roomsWrite.mockReturnValueOnce(saved.promise)
+    const state = lobby({ room: makeRoom({ meal_time: new Date(2026, 7, 13, 18, 0).toISOString() }) })
+    await renderRoom(state)
+    fireEvent.click(row('時', '19'))
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    push({ ...state, room: makeRoom({ meal_time: new Date(2026, 7, 13, 21, 30).toISOString() }) })
+    expect(wheelTime()).toEqual(['19', '00'])
+    await act(async () => saved.resolve({ error: null, count: 1 }))
+    await settle()
+    expect(wheelTime()).toEqual(['21', '30'])
+  })
+
   it('較早那次寫入的回音晚到，不會把滾輪拉回舊時間', async () => {
     vi.setSystemTime(new Date(2026, 7, 13, 12, 0))
     const at = (hour: number) => new Date(2026, 7, 13, hour, 0).toISOString()
