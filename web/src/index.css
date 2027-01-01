@@ -258,6 +258,52 @@
     @apply inline-flex min-h-11 items-center rounded-btn border border-border bg-surface
       px-4 text-sm transition-colors duration-150 hover:bg-brand-soft;
   }
+  /* 分段控制（二或三選一）：直接子元素放 <button aria-pressed>。選中的墨塊是容器的 ::before，
+     換選項時滑過去；--n 是格數、--i 是選中第幾格 */
+  .segmented {
+    @apply relative grid auto-cols-fr grid-flow-col divide-x divide-rule rounded-btn border border-rule;
+    --n: 2;
+    --i: 0;
+  }
+  .segmented:has(> :nth-child(3)) {
+    --n: 3;
+  }
+  .segmented:has(> :nth-child(2)[aria-pressed="true"]) {
+    --i: 1;
+  }
+  .segmented:has(> :nth-child(3)[aria-pressed="true"]) {
+    --i: 2;
+  }
+  .segmented::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: calc(100% / var(--n));
+    background: var(--color-fg);
+    translate: calc(100% * var(--i));
+    transition: translate 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .segmented > button {
+    @apply relative text-sm font-semibold tracking-[0.1em] text-fg transition-colors duration-150;
+  }
+  .segmented > button[aria-pressed="true"] {
+    @apply text-canvas;
+  }
+  .segmented > button[aria-pressed="false"]:enabled:hover {
+    @apply bg-brand-soft;
+  }
+  /* 滾輪選擇器（components/TimeWheel.tsx）：一次看到五列，上下各墊兩列，頭尾才捲得到中間 */
+  .wheel-column {
+    @apply relative h-[13.75rem] w-20 snap-y snap-mandatory overscroll-contain py-[5.5rem];
+    scrollbar-width: none;
+  }
+  .wheel-row {
+    @apply relative flex h-11 snap-center items-center justify-center text-xl tabular-nums;
+  }
+  .wheel-row:has(:checked) {
+    @apply font-semibold;
+  }
   .banner {
     @apply flex items-start gap-2 rounded-btn px-3 py-2 text-sm;
   }
@@ -295,6 +341,31 @@
     background: var(--color-brand-fill);
     border: 3px solid var(--color-on-brand);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  }
+}
+
+@keyframes wheel-row {
+  from {
+    opacity: 0.15;
+    transform: perspective(20rem) rotateX(-50deg);
+  }
+  50% {
+    opacity: 1;
+    transform: perspective(20rem) rotateX(0deg);
+  }
+  to {
+    opacity: 0.15;
+    transform: perspective(20rem) rotateX(50deg);
+  }
+}
+
+/* 滾輪每列依自己離中線多遠傾斜、變淡。不支援 view() 的瀏覽器就是平的清單，功能一樣 */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .wheel-row {
+      animation: wheel-row linear both;
+      animation-timeline: view();
+    }
   }
 }
 

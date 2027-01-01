@@ -20,6 +20,13 @@ export function buildMealTimeISO(hhmm: string, now: Date = new Date()): { iso: s
   return { iso: t.toISOString() }
 }
 
+// 自訂時間的起點：現在之後最近的 5 分鐘刻度
+export function nextMealSlot(now: Date = new Date()): [hh: string, mm: string] {
+  const t = new Date(now)
+  t.setMinutes(Math.floor(now.getMinutes() / 5) * 5 + 5, 0, 0)
+  return [String(t.getHours()).padStart(2, '0'), String(t.getMinutes()).padStart(2, '0')]
+}
+
 export function formatMealTime(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return '馬上出發'
   const d = new Date(iso)

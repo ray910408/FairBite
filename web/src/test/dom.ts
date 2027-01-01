@@ -10,6 +10,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 
 // jsdom 沒有實作、頁面會呼叫的瀏覽器 API
 Element.prototype.scrollIntoView ??= function scrollIntoView() {}
+Element.prototype.scrollTo ??= function scrollTo() {}
 // jsdom 有 scrollTo，但呼叫只會印「Not implemented」；要斷言的測試自己 stubGlobal
 window.scrollTo = function scrollTo() {}
 

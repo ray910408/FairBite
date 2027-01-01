@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { buildMealTimeISO, formatMealTime } from './mealTime'
+import { buildMealTimeISO, formatMealTime, nextMealSlot } from './mealTime'
+
+describe('nextMealSlot', () => {
+  it.each([
+    [18, 2, ['18', '05']],
+    [18, 5, ['18', '10']], // 剛好在刻度上要往後一格，否則會被當成明天
+    [18, 57, ['19', '00']],
+    [23, 58, ['00', '00']],
+  ])('%i:%i 之後最近的 5 分鐘刻度', (h, m, expected) => {
+    expect(nextMealSlot(new Date(2026, 7, 13, h, m, 30))).toEqual(expected)
+  })
+})
 
 describe('buildMealTimeISO', () => {
   const now = new Date(2026, 7, 13, 14, 0, 0) // 本地 14:00

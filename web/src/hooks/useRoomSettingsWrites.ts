@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useOptimistic, useRef, useState } from 'react'
+import { startTransition, useEffect, useOptimistic, useRef, useState, type RefObject } from 'react'
 import { buildMealTimeISO } from '../lib/mealTime'
 import { supabase } from '../lib/supabase'
 import type { Room } from '../lib/types'
@@ -36,8 +36,8 @@ async function writeRoomPatch(roomId: string, patch: RoomSettingPatch): Promise<
   }
 }
 
-function useMealTimeDraft(room: Room | null) {
-  // 自訂時間只開啟編輯器，尚未送出。較早的「馬上出發」回應不能將它關掉。
+function useMealTimeDraft(room: Room | null, writes: RefObject<WriteQueueState>) {
+  // 自訂時間一按就開，寫入還在路上。較早的「馬上出發」回應不能將它關掉。
   const [choice, setEditingCustom] = useState<boolean | null>(null)
   const editingCustom = choice ?? Boolean(room?.meal_time)
   const [draftHH, setDraftHH] = useState('')
@@ -46,11 +46,13 @@ function useMealTimeDraft(room: Room | null) {
   const durableMealTimeGeneration = useRef(0)
 
   useEffect(() => {
-    const { hh, mm } = splitMealTimeDraft(room?.meal_time ?? null)
     setEditingCustom(current => current === Boolean(room?.meal_time) ? null : current)
+    // 還有寫入在路上：這是較早那次的回音，蓋掉草稿會把滾輪拉回舊時間。寫入失敗另由 showMealTime 還原
+    if (writes.current.queued > 0 || writes.current.pendingMealTime) return
+    const { hh, mm } = splitMealTimeDraft(room?.meal_time ?? null)
     setDraftHH(hh)
     setDraftMM(mm)
-  }, [room?.meal_time])
+  }, [room?.meal_time, writes])
 
   useEffect(() => {
     durableMealTime.current = room?.meal_time ?? null
@@ -102,7 +104,9 @@ function initialWriteQueueState() {
   }
 }
 
-function takePendingMealTime(state: ReturnType<typeof initialWriteQueueState>) {
+type WriteQueueState = ReturnType<typeof initialWriteQueueState>
+
+function takePendingMealTime(state: WriteQueueState) {
   clearTimeout(state.timer)
   state.timer = undefined
   const pending = state.pendingMealTime
@@ -136,8 +140,8 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, refet
   refetch: () => Promise<void>
 }) {
   const [roomSettingsBlocked, setRoomSettingsBlocked] = useState(false)
-  const mealDraft = useMealTimeDraft(room)
   const state = useRef(initialWriteQueueState())
+  const mealDraft = useMealTimeDraft(room, state)
   const { preview, previewMode } = useModePreview(room, refetch)
 
   useEffect(() => () => {
@@ -225,7 +229,7 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, refet
   }
 
   return {
-    preview, saveRoomSetting, saveMealTime, updateMealTime, cancelPendingMealTime, flushRoomWrites, roomSettingsBlocked,
+    preview, saveRoomSetting, saveMealTime, updateMealTime, flushRoomWrites, roomSettingsBlocked,
     editingCustom: mealDraft.editingCustom, setEditingCustom: mealDraft.setEditingCustom,
     draftHH: mealDraft.draftHH, setDraftHH: mealDraft.setDraftHH, draftMM: mealDraft.draftMM, setDraftMM: mealDraft.setDraftMM,
   }

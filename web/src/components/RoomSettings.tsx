@@ -1,17 +1,10 @@
 import type { RoomSettingsWrites } from '../hooks/useRoomSettingsWrites'
 import { EXPLORATION_OPTIONS } from '../lib/labels'
-import { formatMealTime } from '../lib/mealTime'
+import { formatMealTime, nextMealSlot } from '../lib/mealTime'
 import type { Room } from '../lib/types'
+import { TimeWheel } from './TimeWheel'
 
-const SEGMENTED = 'divide-x divide-rule rounded-btn border border-rule'
-const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0'))
-const MINUTE_OPTIONS = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0'))
 const BINARY_OPTIONS = [[false, '關閉'], [true, '開啟']] as const
-
-function segment(active: boolean) {
-  return `min-h-11 text-sm font-semibold tracking-[0.1em] ${
-    active ? 'bg-fg text-canvas' : 'text-fg enabled:hover:bg-brand-soft'}`
-}
 
 type SettingProps = { room: Room; searching: boolean; settings: RoomSettingsWrites }
 
@@ -40,49 +33,35 @@ export function RoomSettingsSummary({ room }: { room: Room }) {
 
 export function MealTimeSetting({ room, searching, settings }: SettingProps) {
   const { editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM } = settings
+  const [hh, mm] = draftHH && draftMM ? [draftHH, draftMM] : nextMealSlot()
+
+  function pick(nextHH: string, nextMM: string) {
+    setDraftHH(nextHH)
+    setDraftMM(nextMM)
+    settings.updateMealTime(`${nextHH}:${nextMM}`)
+  }
+
   return (
     <section className="card animate-rise">
       <h2 className="mb-1 text-sm font-semibold text-fg-muted">用餐時間</h2>
       <p className="mb-3 text-xs text-fg-muted">{formatMealTime(editingCustom ? room.meal_time : null)}</p>
       <div className="space-y-2">
-        <div className={`grid grid-cols-2 ${SEGMENTED}`}>
-          <button type="button" aria-pressed={!editingCustom}
-            disabled={searching} className={segment(!editingCustom)}
+        <div className="segmented">
+          <button type="button" className="min-h-11" aria-pressed={!editingCustom} disabled={searching}
             onClick={() => settings.saveMealTime(null)}>
             馬上出發
           </button>
-          <button type="button" aria-pressed={editingCustom}
-            disabled={searching} className={segment(editingCustom)}
+          <button type="button" className="min-h-11" aria-pressed={editingCustom} disabled={searching}
             onClick={() => {
-              settings.cancelPendingMealTime()
+              if (editingCustom) return
               setEditingCustom(true)
+              // 滾輪一打開就停在某個時刻，立刻存起來，畫面上的時間才是真的設定
+              pick(hh, mm)
             }}>
             自訂時間
           </button>
         </div>
-        {editingCustom && (
-          <div className="flex items-center gap-2">
-            <select className="field flex-1" aria-label="用餐時間（時）" disabled={searching}
-              value={draftHH} onChange={e => {
-                const hh = e.target.value
-                setDraftHH(hh)
-                if (hh && draftMM) void settings.updateMealTime(`${hh}:${draftMM}`)
-              }}>
-              <option value="" disabled>時</option>
-              {HOUR_OPTIONS.map(h => <option key={h} value={h}>{h}</option>)}
-            </select>
-            <span className="text-fg-muted">:</span>
-            <select className="field flex-1" aria-label="用餐時間（分）" disabled={searching}
-              value={draftMM} onChange={e => {
-                const mm = e.target.value
-                setDraftMM(mm)
-                if (draftHH && mm) void settings.updateMealTime(`${draftHH}:${mm}`)
-              }}>
-              <option value="" disabled>分</option>
-              {MINUTE_OPTIONS.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-          </div>
-        )}
+        {editingCustom && <TimeWheel hh={hh} mm={mm} disabled={searching} onChange={pick} />}
       </div>
     </section>
   )
@@ -96,10 +75,9 @@ export function ExplorationSetting({ room, searching, settings }: SettingProps) 
         {EXPLORATION_OPTIONS.find(([k]) => k === room.exploration)?.[2]}
       </p>
       <p className="mb-3 text-xs text-fg-muted">要等大家在這裡一起吃過幾次，才會看出差別</p>
-      <div className={`grid grid-cols-3 ${SEGMENTED}`}>
+      <div className="segmented">
         {EXPLORATION_OPTIONS.map(([key, label]) => (
-          <button key={key} type="button" aria-pressed={room.exploration === key} disabled={searching}
-            className={segment(room.exploration === key)}
+          <button key={key} type="button" className="min-h-11" aria-pressed={room.exploration === key} disabled={searching}
             onClick={() => settings.saveRoomSetting({ exploration: key }, '選店方向更新失敗')}>
             {label}
           </button>
@@ -121,11 +99,11 @@ function BinaryToggleSetting({ title, description, value, searching, ariaPrefix,
     <section className="card animate-rise">
       <h2 className="mb-1 text-sm font-semibold text-fg-muted">{title}</h2>
       <p className="mb-3 text-xs text-fg-muted">{description}</p>
-      <div className={`grid grid-cols-2 ${SEGMENTED}`}>
+      <div className="segmented">
         {BINARY_OPTIONS.map(([optionValue, label]) => (
-          <button key={label} type="button" aria-pressed={value === optionValue}
+          <button key={label} type="button" className="min-h-11" aria-pressed={value === optionValue}
             aria-label={ariaPrefix ? `${ariaPrefix}${label}` : undefined}
-            disabled={searching} className={segment(value === optionValue)}
+            disabled={searching}
             onClick={() => onSelect(optionValue)}>
             {label}
           </button>

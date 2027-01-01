@@ -232,27 +232,56 @@ beforeEach(() => {
 describe('RoomPage 用餐時間草稿', () => {
   beforeEach(() => { vi.useFakeTimers() })
 
-  it('自訂時間切回馬上出發立刻收起選單，儲存失敗則還原', async () => {
+  const wheel = (unit: '時' | '分') => screen.getByRole('radiogroup', { name: `用餐時間（${unit}）` })
+  const row = (unit: '時' | '分', value: string) => within(wheel(unit)).getByRole('radio', { name: value })
+  const wheelTime = () => (['時', '分'] as const).map(unit =>
+    within(wheel(unit)).getAllByRole<HTMLInputElement>('radio').find(r => r.checked)?.value)
+
+  it('打開自訂時間就停在下一個 5 分鐘並存起來，畫面上的時刻就是真的設定', async () => {
+    vi.setSystemTime(new Date(2026, 7, 13, 18, 2))
+    await renderRoom(lobby())
+    fireEvent.click(button('自訂時間'))
+    expect(wheelTime()).toEqual(['18', '05'])
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    await settle()
+    expect(mocks.update).toHaveBeenCalledWith('rooms',
+      { meal_time: new Date(2026, 7, 13, 18, 5).toISOString() }, { count: 'exact' })
+  })
+
+  it('較早那次寫入的回音晚到，不會把滾輪拉回舊時間', async () => {
+    vi.setSystemTime(new Date(2026, 7, 13, 12, 0))
+    const at = (hour: number) => new Date(2026, 7, 13, hour, 0).toISOString()
+    const state = lobby({ room: makeRoom({ meal_time: at(18) }) })
+    await renderRoom(state)
+    fireEvent.click(row('時', '19'))
+    await act(() => vi.advanceTimersByTimeAsync(401))
+    await settle()
+    fireEvent.click(row('時', '20'))
+    push({ ...state, room: makeRoom({ meal_time: at(19) }) })
+    expect(wheelTime()).toEqual(['20', '00'])
+  })
+
+  it('自訂時間切回馬上出發立刻收起滾輪，儲存失敗則還原', async () => {
     mocks.roomsWrite.mockResolvedValueOnce({ error: null, count: 0 })
     await renderRoom(lobby({ room: makeRoom({ meal_time: new Date().toISOString() }) }))
     fireEvent.click(button('馬上出發'))
     expect(pressed(button('馬上出發'))).toBe('true')
-    expect(screen.queryAllByRole('combobox')).toHaveLength(0)
+    expect(screen.queryAllByRole('radiogroup')).toHaveLength(0)
     await act(() => vi.advanceTimersByTimeAsync(401))
     expect(pressed(button('自訂時間'))).toBe('true')
     expect(alertText()).toBe('用餐時間更新失敗')
   })
 
-  it('馬上出發後於 debounce 內重選自訂時間會取消排隊中的歸零', async () => {
+  it('馬上出發後於 debounce 內重選自訂時間會取消排隊中的歸零，只存自訂的時刻', async () => {
     await renderRoom(lobby())
     fireEvent.click(button('馬上出發'))
     fireEvent.click(button('自訂時間'))
     await act(() => vi.advanceTimersByTimeAsync(401))
     await settle()
 
-    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.update.mock.calls.map(([, patch]) => patch)).toEqual([{ meal_time: expect.any(String) }])
     expect(pressed(button('自訂時間'))).toBe('true')
-    expect(screen.getByRole('combobox', { name: '用餐時間（時）' })).toBeTruthy()
+    expect(wheel('時')).toBeTruthy()
   })
 
   it('馬上出發已送出才重選自訂，稍晚的成功回應和快照仍保留編輯器', async () => {
@@ -266,7 +295,7 @@ describe('RoomPage 用餐時間草稿', () => {
     await act(async () => saved.resolve({ error: null, count: 1 }))
     push({ ...state, room: makeRoom({ meal_time: null }) })
     expect(pressed(button('自訂時間'))).toBe('true')
-    expect(screen.getByRole('combobox', { name: '用餐時間（時）' })).toBeTruthy()
+    expect(wheel('時')).toBeTruthy()
   })
 
   it('馬上出發寫入鎖定房間 id；count 0（RLS 擋下）時顯示用餐時間錯誤', async () => {
@@ -281,22 +310,20 @@ describe('RoomPage 用餐時間草稿', () => {
     expect(alertText()).toBe('用餐時間更新失敗')
   })
 
-  it('自訂時間寫入失敗（count 0）時，時／分下拉還原成已落庫的時間', async () => {
+  it('自訂時間寫入失敗（count 0）時，時／分滾輪還原成已落庫的時間', async () => {
     const saved = new Date()
     saved.setHours(18, 0, 0, 0)
     mocks.roomsWrite.mockResolvedValue({ error: null, count: 0 })
     await renderRoom(lobby({ room: makeRoom({ meal_time: saved.toISOString() }) }))
-    const hour = () => screen.getByRole<HTMLSelectElement>('combobox', { name: '用餐時間（時）' })
-    const minute = () => screen.getByRole<HTMLSelectElement>('combobox', { name: '用餐時間（分）' })
-    expect([hour().value, minute().value]).toEqual(['18', '00'])
+    expect(wheelTime()).toEqual(['18', '00'])
 
-    fireEvent.change(hour(), { target: { value: '19' } })
-    expect(hour().value).toBe('19')
+    fireEvent.click(row('時', '19'))
+    expect(wheelTime()).toEqual(['19', '00'])
     await act(() => vi.advanceTimersByTimeAsync(401))
     await settle()
 
     expect(mocks.update).toHaveBeenCalledWith('rooms', { meal_time: expect.any(String) }, { count: 'exact' })
-    expect([hour().value, minute().value]).toEqual(['18', '00'])
+    expect(wheelTime()).toEqual(['18', '00'])
     expect(alertText()).toBe('用餐時間更新失敗')
   })
 })
