@@ -34,6 +34,10 @@ function waitForRoomRealtime(page: Page) {
   })
 }
 
+// 被測試壓住的請求放行時，可能重用到 Vite 剛關掉的閒置連線而 socket hang up。只重試 ECONNRESET；
+// 轉送的都是寫入固定值的請求，重送結果相同
+const RETRY_RESET = { maxRetries: 2 }
+
 // e2e 一律選午後的固定時段，結果不隨執行時刻變動：凌晨跑 CI 也是午後的 mock 營業池，不會夜間假紅。
 // 已過所選時刻就是明天（buildMealTimeISO 的規則），所以畫面上的標籤是「今天」或「明天」。
 // 用餐時間在房內 lobby 設：所選時刻幾分鐘內就到的話，跑到搜尋時已經過了，營業判定改以當下計算
@@ -483,7 +487,7 @@ test('雙使用者完整閉環（投票版）', async ({ browser }) => {
       const kind = isReady ? 'ready' : 'conditions'
       durabilityEvents.push(`guest-${kind}:start`)
       await new Promise(resolve => setTimeout(resolve, 250))
-      const response = await route.fetch()
+      const response = await route.fetch(RETRY_RESET)
       durabilityEvents.push(`guest-${kind}:complete`)
       await route.fulfill({ response })
     })
@@ -514,7 +518,7 @@ test('雙使用者完整閉環（投票版）', async ({ browser }) => {
       durabilityEvents.push('room-setting:start')
       roomSettingStartedResolve()
       await roomSettingRelease
-      const response = await route.fetch()
+      const response = await route.fetch(RETRY_RESET)
       durabilityEvents.push('room-setting:complete')
       await route.fulfill({ response })
       roomSettingCompleteResolve()
@@ -542,7 +546,7 @@ test('雙使用者完整閉環（投票版）', async ({ browser }) => {
       durabilityEvents.push('host-conditions:start')
       hostConditionStartedResolve()
       await hostConditionRelease
-      const response = await route.fetch()
+      const response = await route.fetch(RETRY_RESET)
       durabilityEvents.push('host-conditions:complete')
       await route.fulfill({ response })
       hostConditionCompleteResolve()
