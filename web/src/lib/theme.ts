@@ -21,7 +21,7 @@ export function applyTheme(pref = getThemePref()) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   // 手選的主題可能和系統相反：兩個帶 media 的 theme-color 都改成同色，網址列才會跟著選擇走
   document.querySelectorAll('meta[name="theme-color"]')
-    .forEach(m => m.setAttribute('content', dark ? '#14110f' : '#f4efe4'))
+    .forEach(m => m.setAttribute('content', dark ? '#141316' : '#f4efe4'))
 }
 
 export function setThemePref(pref: ThemePref) {

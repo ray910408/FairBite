@@ -87,7 +87,7 @@ async function chooseCurrentLocation(page: Page) {
   await page.getByRole('button', { name: '確認用餐地點' }).click()
   // rooms.has_location 經 refetch 回來才算落庫
   await expect(page.getByRole('heading', { name: '調整用餐地點' })).toBeVisible()
-  await page.getByRole('button', { name: '完成', exact: true }).click() // 收起地圖
+  await expect(page.getByRole('button', { name: '變更', exact: true })).toBeVisible() // 確認成功後地圖自己收起
 }
 
 // 首頁不選點也不選用餐時間：出發點與用餐時間都進房後在 lobby 設（首頁建房一律「馬上出發」）

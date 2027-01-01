@@ -4,7 +4,7 @@ import { scrollBehavior } from '../lib/scrollBehavior'
 const HOURS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0'))
 const MINUTES = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0'))
 
-// 列高跟著根字級變，從可捲距離反推；不量列本身，它的外框會被傾斜改掉
+// 列高跟著根字級變，從可捲距離反推（offsetHeight 會捨入成整數）
 const rowHeight = (el: HTMLElement) => (el.scrollHeight - el.clientHeight) / (el.childElementCount - 1)
 
 // 一欄滾輪：每列是原生 radio，點選、方向鍵與報讀器照原生；捲到哪列就立刻選哪列，
@@ -75,7 +75,7 @@ function WheelColumn({ label, options, value, disabled, onChange }: {
           <input type="radio" name={name} value={option} checked={option === value} disabled={disabled}
             className="absolute inset-0 appearance-none rounded-btn enabled:cursor-pointer"
             onChange={() => onChange(option)} />
-          {option}
+          <span>{option}</span>
         </label>
       ))}
     </div>

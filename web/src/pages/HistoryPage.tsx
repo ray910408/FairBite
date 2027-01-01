@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useLeaveDialog } from '../hooks/useLeaveDialog'
 import { formatDay, groupByMonth, knownCuisineLabels, summarize, trendRatings, type FootprintRow } from '../lib/footprint'
 import type { LeaveTarget } from '../lib/roomMembership'
 import { supabase } from '../lib/supabase'
-import { Logo, Spinner, Star } from '../components/icons'
+import { Chevron, Logo, Spinner, Star } from '../components/icons'
 import { LeaveConfirm, LeaveRoomsBody } from '../components/LeaveConfirm'
 import StarRow from '../components/StarRow'
 import { ThemeMenu } from '../components/ThemeMenu'
@@ -151,14 +151,23 @@ function HistoryHeader({ leaveChecking, askLeave }: {
   leaveChecking: boolean
   askLeave: (e: React.MouseEvent<HTMLAnchorElement>) => void
 }) {
+  const navigate = useNavigate()
+  // 從房間頁點進來的（RoomHeader）：「回首頁」等於離席，要另給一條回房間的路
+  const fromRoom = Boolean((useLocation().state as { fromRoom?: boolean } | null)?.fromRoom)
   return (
     <header className="sticky top-0 z-20 bg-canvas/85 backdrop-blur">
       {/* 標題不折行：系統字級再加特大時並排不下，「回首頁」換到下一列並靠右（同首頁標頭） */}
       <div className="mx-auto flex w-full max-w-md flex-wrap items-center justify-between gap-y-1 px-4 pt-4">
-        <div className="flex items-center gap-2">
-          <Logo className="h-8 w-8" />
-          <span className="font-serif text-lg font-black tracking-[0.12em] whitespace-nowrap sm:text-xl">今天吃什麼</span>
-        </div>
+        {fromRoom ? (
+          <button type="button" className="btn btn-quiet min-h-11 w-11 px-0" aria-label="回上一步" onClick={() => navigate(-1)}>
+            <Chevron className="h-5 w-5 rotate-90" />
+          </button>
+        ) : (
+          <div className="flex items-center gap-2">
+            <Logo className="h-8 w-8" />
+            <span className="font-serif text-lg font-black tracking-[0.12em] whitespace-nowrap sm:text-xl">今天吃什麼</span>
+          </div>
+        )}
         {/* 一律攔下當場查（ADR-0007）；查到真的沒房才放行導覽 */}
         <div className="ml-auto flex items-center gap-1">
           <ThemeMenu />
