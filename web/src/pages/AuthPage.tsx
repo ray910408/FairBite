@@ -31,12 +31,9 @@ function SwitchAccountDialog({ busy, error, onClose, onConfirm }: {
 
 function AuthModeTabs({ mode, onSelect }: { mode: AuthMode; onSelect: (next: AuthMode) => void }) {
   return (
-    <div className="grid grid-cols-2 divide-x divide-rule rounded-btn border border-rule">
+    <div className="segmented">
       {(['login', 'register'] as const).map(m => (
-        <button key={m} type="button" aria-pressed={mode === m}
-          className={`min-h-11 text-sm font-semibold tracking-widest transition-colors duration-150 ${
-            mode === m ? 'bg-fg text-surface' : 'text-fg hover:bg-brand-soft'
-          }`}
+        <button key={m} type="button" className="min-h-11" aria-pressed={mode === m}
           onClick={() => onSelect(m)}>
           {m === 'login' ? '登入' : '註冊'}
         </button>

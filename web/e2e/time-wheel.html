@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Time wheel harness</title>
+  </head>
+  <body>
+    <!-- time-wheel.spec.ts 專用：vite dev 直接掛真滾輪，不需 Go／Supabase -->
+    <div id="root"></div>
+    <script type="module">
+      import { StrictMode, createElement as h, useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import '/src/index.css'
+      import { TimeWheel } from '/src/components/TimeWheel.tsx'
+
+      function Harness() {
+        const [time, setTime] = useState(['18', '30'])
+        const [disabled, setDisabled] = useState(false)
+        const [changes, setChanges] = useState(0)
+        return h('div', { className: 'p-4' },
+          h('output', { 'data-changes': changes }, time.join(':')),
+          h('button', { type: 'button', onClick: () => setDisabled(d => !d) }, '鎖定'),
+          h(TimeWheel, { hh: time[0], mm: time[1], disabled, onChange: (hh, mm) => {
+            setTime([hh, mm])
+            setChanges(n => n + 1)
+          } }),
+          h('div', { className: 'h-[200vh]' }))
+      }
+      createRoot(document.getElementById('root')).render(h(StrictMode, null, h(Harness)))
+    </script>
+  </body>
+</html>

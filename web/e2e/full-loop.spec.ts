@@ -102,8 +102,8 @@ async function createRoom(a: Page) {
   const meal = mealTimeForE2E()
   const [hh, mm] = meal.split(':')
   await a.getByRole('button', { name: '自訂時間' }).click()
-  await a.getByLabel('用餐時間（時）').selectOption(hh)
-  await a.getByLabel('用餐時間（分）').selectOption(mm)
+  await a.getByRole('radiogroup', { name: '用餐時間（時）' }).getByRole('radio', { name: hh }).check()
+  await a.getByRole('radiogroup', { name: '用餐時間（分）' }).getByRole('radio', { name: mm }).check()
   // 卡片上的時刻來自 rooms 列（寫入後經 Realtime 回來），看得到才算落庫
   await expect(a.getByText(new RegExp(`(今天|明天) ${meal}`))).toBeVisible()
   return { code, meal }

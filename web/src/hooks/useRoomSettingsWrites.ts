@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useOptimistic, useRef, useState } from 'react'
+import { startTransition, useEffect, useOptimistic, useRef, useState, type RefObject } from 'react'
 import { buildMealTimeISO } from '../lib/mealTime'
 import { supabase } from '../lib/supabase'
 import type { Room } from '../lib/types'
@@ -36,21 +36,28 @@ async function writeRoomPatch(roomId: string, patch: RoomSettingPatch): Promise<
   }
 }
 
-function useMealTimeDraft(room: Room | null) {
-  // 自訂時間只開啟編輯器，尚未送出。較早的「馬上出發」回應不能將它關掉。
+function useMealTimeDraft(room: Room | null, writes: RefObject<WriteQueueState>, refetch: () => Promise<void>) {
+  // 自訂時間一按就開，寫入還在路上。較早的「馬上出發」回應不能將它關掉。
   const [choice, setEditingCustom] = useState<boolean | null>(null)
   const editingCustom = choice ?? Boolean(room?.meal_time)
   const [draftHH, setDraftHH] = useState('')
   const [draftMM, setDraftMM] = useState('')
   const durableMealTime = useRef<string | null>(room?.meal_time ?? null)
   const durableMealTimeGeneration = useRef(0)
+  const [syncTick, setSyncTick] = useState(0)
 
   useEffect(() => {
-    const { hh, mm } = splitMealTimeDraft(room?.meal_time ?? null)
     setEditingCustom(current => current === Boolean(room?.meal_time) ? null : current)
+  }, [room?.meal_time])
+
+  useEffect(() => {
+    // 用餐時間還有寫入在路上：這是較早那次的回音，蓋掉草稿會把滾輪拉回舊時間。
+    // 略過的快照也可能是另一個分頁改的，寫完重抓後由 syncTick 再對齊一次
+    if (writes.current.mealTimeWrites > 0 || writes.current.pendingMealTime) return
+    const { hh, mm } = splitMealTimeDraft(room?.meal_time ?? null)
     setDraftHH(hh)
     setDraftMM(mm)
-  }, [room?.meal_time])
+  }, [room?.meal_time, writes, syncTick])
 
   useEffect(() => {
     durableMealTime.current = room?.meal_time ?? null
@@ -69,9 +76,17 @@ function useMealTimeDraft(room: Room | null) {
     durableMealTime.current = iso
   }
 
+  function syncAfter(saved: Promise<boolean>) {
+    writes.current.mealTimeWrites++
+    void saved.then(refetch).catch(() => undefined).then(() => {
+      writes.current.mealTimeWrites--
+      setSyncTick(tick => tick + 1)
+    })
+  }
+
   return {
     editingCustom, setEditingCustom, draftHH, setDraftHH, draftMM, setDraftMM,
-    durableMealTime, showMealTime, recordMealTimeSuccess,
+    durableMealTime, showMealTime, recordMealTimeSuccess, syncAfter,
   }
 }
 
@@ -96,13 +111,16 @@ function initialWriteQueueState() {
     chain: Promise.resolve(),
     generation: 0,
     queued: 0,
+    mealTimeWrites: 0, // 送出到重抓完成之間的用餐時間寫入數
     failures: new Set<keyof RoomSettingPatch>(),
     valid: true,
     mealTimeGeneration: 0,
   }
 }
 
-function takePendingMealTime(state: ReturnType<typeof initialWriteQueueState>) {
+type WriteQueueState = ReturnType<typeof initialWriteQueueState>
+
+function takePendingMealTime(state: WriteQueueState) {
   clearTimeout(state.timer)
   state.timer = undefined
   const pending = state.pendingMealTime
@@ -136,8 +154,8 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, refet
   refetch: () => Promise<void>
 }) {
   const [roomSettingsBlocked, setRoomSettingsBlocked] = useState(false)
-  const mealDraft = useMealTimeDraft(room)
   const state = useRef(initialWriteQueueState())
+  const mealDraft = useMealTimeDraft(room, state, refetch)
   const { preview, previewMode } = useModePreview(room, refetch)
 
   useEffect(() => () => {
@@ -181,9 +199,11 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, refet
   function enqueuePendingMealTime() {
     const pending = takePendingMealTime(state.current)
     if (!pending) return state.current.chain
-    return enqueueRoomWrite(pending.generation, { meal_time: pending.iso }, '用餐時間更新失敗', () => {
+    const saved = enqueueRoomWrite(pending.generation, { meal_time: pending.iso }, '用餐時間更新失敗', () => {
       if (pending.generation === state.current.mealTimeGeneration) mealDraft.showMealTime(mealDraft.durableMealTime.current)
     })
+    mealDraft.syncAfter(saved)
+    return saved
   }
 
   function saveRoomSetting(patch: ModePatch, errorMessage: string) {
@@ -225,7 +245,7 @@ export function useRoomSettingsWrites(room: Room | null, { setActionError, refet
   }
 
   return {
-    preview, saveRoomSetting, saveMealTime, updateMealTime, cancelPendingMealTime, flushRoomWrites, roomSettingsBlocked,
+    preview, saveRoomSetting, saveMealTime, updateMealTime, flushRoomWrites, roomSettingsBlocked,
     editingCustom: mealDraft.editingCustom, setEditingCustom: mealDraft.setEditingCustom,
     draftHH: mealDraft.draftHH, setDraftHH: mealDraft.setDraftHH, draftMM: mealDraft.draftMM, setDraftMM: mealDraft.setDraftMM,
   }
