@@ -75,4 +75,12 @@ describe('GitHub Actions security and efficiency guardrails', () => {
     expect(deploy).toMatch(/^\s{2}build:[\s\S]*?needs:\s*\[plan,\s*verify,\s*migrate,\s*deploy-api\]/m)
     expect(deploy).toMatch(/^\s{2}deploy:[\s\S]*?needs:\s*build/m)
   })
+
+  // CI 觸發時 verify 是 skipped；下游 job 沒寫 !cancelled() 就套預設的 success()，會跟著被略過而整個 run 照樣是綠的
+  it('keeps every job downstream of the skippable verify job running', () => {
+    const jobs = readWorkflow('deploy-pages.yml').split(/^jobs:\r?$/m)[1].split(/^ {2}(?=[\w-]+:\r?$)/m).slice(1)
+    const downstream = jobs.filter(job => !/^(plan|verify):/.test(job))
+    expect(downstream.map(job => job.split(':')[0])).toEqual(['migrate', 'deploy-api', 'build', 'deploy'])
+    for (const job of downstream) expect(job, job.split(':')[0]).toMatch(/^ {4}if: >-\r?\n {6}!cancelled\(\) &&/m)
+  })
 })
