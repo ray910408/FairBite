@@ -72,7 +72,7 @@ export function RoomHeader({ room, copied, onCopy, leaveChecking, onLeave }: {
           {copied ? <Check className="h-4 w-4 text-ok" /> : <Copy className="h-4 w-4 text-fg-muted" />}
         </button>
         <span className="sr-only" aria-live="polite">{copied ? '邀請連結已複製' : ''}</span>
-        <Link to="/history" className="btn btn-quiet min-h-11 px-1.5 text-xs sm:px-2 sm:text-sm">足跡</Link>
+        <Link to="/history" state={{ fromRoom: true }} className="btn btn-quiet min-h-11 px-1.5 text-xs sm:px-2 sm:text-sm">足跡</Link>
         {/* 外觀（主題、字級）房內隨時可改，不必回首頁＝離席才改得到。大字級換到第二列最左邊時，
             ThemeMenu 依按鈕位置改往右展開面板，不凸出畫面 */}
         <ThemeMenu />

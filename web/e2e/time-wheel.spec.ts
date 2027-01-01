@@ -63,3 +63,22 @@ test('滾輪捲到底，頁面不會跟著捲；鎖定時滾不動', async ({ pa
   await page.waitForTimeout(400)
   await expect(page.locator('output')).toHaveText('23:30')
 })
+
+test('離中間越遠的列越扁：看得出是滾筒', async ({ page }) => {
+  await expect.poll(() => offCenter(page, '時')).toBeLessThan(2)
+  const heights = await column(page, '時').evaluate(el => ['18', '19', '20'].map(hour =>
+    el.querySelector(`label:has([value="${hour}"]) > span`)?.getBoundingClientRect().height ?? 0))
+  expect(heights[1] / heights[0]).toBeLessThan(0.9)
+  expect(heights[2] / heights[0]).toBeLessThan(0.65)
+})
+
+test('只能上下滑：左右推不動', async ({ page }) => {
+  await column(page, '時').hover()
+  await page.mouse.wheel(300, 0)
+  await page.waitForTimeout(300)
+  expect(await column(page, '時').evaluate(el => {
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el)
+    return [el.scrollLeft, style?.overflowX, style?.touchAction]
+  })).toEqual([0, 'hidden', 'pan-y'])
+  await expect(page.locator('output')).toHaveText('18:30')
+})

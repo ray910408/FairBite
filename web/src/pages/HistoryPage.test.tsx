@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { RoomHeader } from '../components/RoomHeader'
 import * as api from '../lib/api'
 import { leaveNotice } from '../lib/leaveNotice'
 import type { Room } from '../lib/types'
@@ -104,6 +105,31 @@ describe('足跡評分星形', () => {
     await renderHistory()
     const stars = [...screen.getByRole('img', { name: '已評 3 顆星' }).querySelectorAll('svg')]
     expect(stars.map(star => star.getAttribute('fill'))).toEqual(['currentColor', 'currentColor', 'currentColor', 'none', 'none'])
+  })
+})
+
+describe('回上一步', () => {
+  it('從房間點足跡進來：按了回到房間，不查房籍也不問離席', async () => {
+    const room = { id: 'room-1', code: 'ABC123', status: 'lobby' } as Room
+    render(
+      <MemoryRouter initialEntries={['/room/room-1']}>
+        <Routes>
+          <Route path="/room/:id" element={<RoomHeader room={room} copied={false} onCopy={() => {}}
+            leaveChecking={false} onLeave={() => {}} />} />
+          <Route path="/history" element={<HistoryPage />} />
+        </Routes>
+      </MemoryRouter>)
+    fireEvent.click(screen.getByRole('link', { name: '足跡' }))
+    await settle()
+    expect(homeLink()).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '回上一步' }))
+    expect(screen.getByRole('button', { name: /邀請碼 ABC123/ })).toBeTruthy()
+    expect(mocks.memberRows).not.toHaveBeenCalled()
+  })
+
+  it('不是從房間進來的不顯示：回首頁就是上一步', async () => {
+    await renderHistory()
+    expect(screen.queryByRole('button', { name: '回上一步' })).toBeNull()
   })
 })
 

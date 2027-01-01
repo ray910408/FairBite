@@ -8,7 +8,7 @@
   /* 只有標題用明體（index.html 載 Noto Serif TC）；字型未到時先用系統明體，FOUT 只在標題 */
   --font-serif: "Noto Serif TC", "Songti TC", "PMingLiU", serif;
 
-  /* 菜單本：米紙底、墨字、朱印。深色版（深夜居酒屋）在下方 [data-theme="dark"] 覆寫同名 token */
+  /* 菜單本：米紙底、墨字、朱印。深色版（黑曜石）在下方 [data-theme="dark"] 覆寫同名 token */
   --color-canvas: #f4efe4;
   --color-surface: #fbf8f2;
   --color-fg: #1f1a17;
@@ -48,31 +48,31 @@
   --animate-stamp-sm: stamp-sm 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-/* 深夜居酒屋：炭黑底、米白字。所有組合實測 ≥4.5:1（on-* 對各自實心底、文字對 canvas／surface／soft）
+/* 黑曜石：不是全黑，是帶一點冷調的深灰，靠亮度分層（頁面＜卡片＜選中列）。所有組合實測 ≥4.5:1（on-* 對各自實心底、文字對 canvas／surface／soft）
    data-theme 由 lib/theme.ts 依使用者選擇（跟隨系統／淺／深）設定，這裡不直接看 prefers-color-scheme */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-canvas: #14110f;
-  --color-surface: #1d1a17;
-  --color-fg: #f2ebe1;
-  --color-fg-muted: #a99f92;
-  --color-border: #3a342d;
-  --color-rule: #a99f92;
-  --color-leader: #4a433a;
-  --color-brand: #e0725a;
+  --color-canvas: #141316;
+  --color-surface: #1d1c1f;
+  --color-fg: #f2f1f4;
+  --color-fg-muted: #a3a2a8;
+  --color-border: #353438;
+  --color-rule: #a3a2a8;
+  --color-leader: #4a494e;
+  --color-brand: #e67c65;
   --color-brand-strong: #f0907a;
-  --color-brand-soft: #3b2420;
+  --color-brand-soft: #2e2d30;
   --color-brand-fill: #8f2a1a;
   --color-brand-fill-hover: #a3341f;
-  --color-on-brand: #f2ebe1;
+  --color-on-brand: #f2f1f4;
   --color-ok: #7bd88f;
-  --color-on-ok: #14110f;
+  --color-on-ok: #141316;
   --color-warn: #e8b45a;
   --color-warn-soft: #3a2c12;
   --color-danger: #f08aa0;
   --color-danger-soft: #3d1a24;
-  --color-on-danger: #14110f;
-  --color-ring: #e0725a;
+  --color-on-danger: #141316;
+  --color-ring: #e67c65;
 }
 
 /* 字級：data-font-size 由 lib/theme.ts 設定。全站尺寸都用 rem，改根字級就等比放大字、間距與觸控目標；
@@ -85,7 +85,7 @@
 }
 
 /* 轉盤 20 色：依排名取色；淺色版深淺交錯（相鄰必有明暗差），深色版相鄰只靠色相與 surface 描邊分隔；ink 是扇形上編號的字色。
-   淺色任兩色 ΔE76 ≥17、編號對比 ≥6.0；深色任兩色 ≥15、編號對比 ≥4.83。超過 20 格的處理見 lib/wheelPalette.ts */
+   淺色任兩色 ΔE76 ≥17、編號對比 ≥6.0；深色任兩色 ≥15、編號對比 ≥4.76。超過 20 格的處理見 lib/wheelPalette.ts */
 :root {
   --wheel-1: #a8321e;  --wheel-ink-1: #ffffff;
   --wheel-2: #8fbcd4;  --wheel-ink-2: #1f1a17;
@@ -116,11 +116,11 @@
   --wheel-9: #b5713f;  --wheel-10: #b9a3cf; --wheel-11: #3f9a78; --wheel-12: #e8955a;
   --wheel-13: #a98bd0; --wheel-14: #a9c27a; --wheel-15: #a7adb5; --wheel-16: #d99ab8;
   --wheel-17: #3a9cb8; --wheel-18: #e3d06a; --wheel-19: #8a8378; --wheel-20: #d8c8a8;
-  --wheel-ink-1: #14110f;  --wheel-ink-2: #14110f;  --wheel-ink-3: #14110f;  --wheel-ink-4: #14110f;
-  --wheel-ink-5: #14110f;  --wheel-ink-6: #14110f;  --wheel-ink-7: #14110f;  --wheel-ink-8: #14110f;
-  --wheel-ink-9: #14110f;  --wheel-ink-10: #14110f; --wheel-ink-11: #14110f; --wheel-ink-12: #14110f;
-  --wheel-ink-13: #14110f; --wheel-ink-14: #14110f; --wheel-ink-15: #14110f; --wheel-ink-16: #14110f;
-  --wheel-ink-17: #14110f; --wheel-ink-18: #14110f; --wheel-ink-19: #14110f; --wheel-ink-20: #14110f;
+  --wheel-ink-1: #141316;  --wheel-ink-2: #141316;  --wheel-ink-3: #141316;  --wheel-ink-4: #141316;
+  --wheel-ink-5: #141316;  --wheel-ink-6: #141316;  --wheel-ink-7: #141316;  --wheel-ink-8: #141316;
+  --wheel-ink-9: #141316;  --wheel-ink-10: #141316; --wheel-ink-11: #141316; --wheel-ink-12: #141316;
+  --wheel-ink-13: #141316; --wheel-ink-14: #141316; --wheel-ink-15: #141316; --wheel-ink-16: #141316;
+  --wheel-ink-17: #141316; --wheel-ink-18: #141316; --wheel-ink-19: #141316; --wheel-ink-20: #141316;
 }
 
 @keyframes rise {
@@ -295,7 +295,8 @@
   }
   /* 滾輪選擇器（components/TimeWheel.tsx）：一次看到五列，上下各墊兩列，頭尾才捲得到中間 */
   .wheel-column {
-    @apply relative h-[13.75rem] w-20 snap-y snap-mandatory overscroll-contain py-[5.5rem];
+    @apply relative h-[13.75rem] w-20 snap-y snap-mandatory overflow-x-hidden overscroll-contain py-[5.5rem];
+    touch-action: pan-y; /* 傾斜的列會比欄寬，不鎖的話能左右拖 */
     scrollbar-width: none;
   }
   .wheel-row {
@@ -344,27 +345,48 @@
   }
 }
 
+/* 一格＝16.67%：鄰列 32°、再外一列 58°，並往中線收攏。每列只有兩個數字，角度小了看不出是滾筒 */
 @keyframes wheel-row {
   from {
-    opacity: 0.15;
-    transform: perspective(20rem) rotateX(-50deg);
+    opacity: 0;
+    transform: translateY(-1.4rem) perspective(8rem) rotateX(-72deg);
+  }
+  16.67% {
+    opacity: 0.35;
+    transform: translateY(-0.7rem) perspective(8rem) rotateX(-58deg);
+  }
+  33.33% {
+    opacity: 0.65;
+    transform: translateY(-0.12rem) perspective(8rem) rotateX(-32deg);
   }
   50% {
     opacity: 1;
-    transform: perspective(20rem) rotateX(0deg);
+    transform: translateY(0) perspective(8rem) rotateX(0deg);
+  }
+  66.67% {
+    opacity: 0.65;
+    transform: translateY(0.12rem) perspective(8rem) rotateX(32deg);
+  }
+  83.33% {
+    opacity: 0.35;
+    transform: translateY(0.7rem) perspective(8rem) rotateX(58deg);
   }
   to {
-    opacity: 0.15;
-    transform: perspective(20rem) rotateX(50deg);
+    opacity: 0;
+    transform: translateY(1.4rem) perspective(8rem) rotateX(72deg);
   }
 }
 
 /* 滾輪每列依自己離中線多遠傾斜、變淡。不支援 view() 的瀏覽器就是平的清單，功能一樣 */
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: view()) {
+    /* 列本身不變形：吸附點照變形後的外框算，收攏的列會讓滾輪停偏一格 */
     .wheel-row {
+      view-timeline: --wheel-row;
+    }
+    .wheel-row > span {
       animation: wheel-row linear both;
-      animation-timeline: view();
+      animation-timeline: --wheel-row;
     }
   }
 }

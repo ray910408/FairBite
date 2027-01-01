@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DeparturePoint } from '../lib/departure'
 import { showLocationConfirm, type LocationConfirmStatus } from '../lib/locationConfirm'
 import { strictMajority } from '../lib/shortlist'
@@ -32,6 +32,16 @@ export default function RelocationPanel({
   // LocationPicker 的 [value] effect 在每次 Realtime refetch 把展開中的地圖拉回原點
   const [initial] = useState(current)
   const majority = strictMajority(memberCount)
+  // 現任出發點只在確認成功後改寫：拿它當 LocationPicker 的 key，成功就重掛成收合，失敗則維持展開可以再送
+  const savedKey = current ? `${current.lat},${current.lng}` : ''
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const shownKey = useRef(savedKey)
+  useEffect(() => {
+    if (shownKey.current === savedKey) return
+    shownKey.current = savedKey
+    // 地圖收起、確認鈕消失：焦點與畫面都帶回這張卡，看得到選好的地點
+    headingRef.current?.focus()
+  }, [savedKey])
 
   if (status === 'voting') {
     return (
@@ -61,10 +71,10 @@ export default function RelocationPanel({
 
   return (
     <section className="card space-y-3" aria-labelledby="relocation-picker-title">
-      <h2 id="relocation-picker-title" className="text-base font-semibold">
+      <h2 ref={headingRef} tabIndex={-1} id="relocation-picker-title" className="scroll-mt-24 text-base font-semibold">
         {pickerHeading(status, hasLocation)}
       </h2>
-      <LocationPicker value={pickerValue} onChange={setPoint} fallbackLabel={fallbackLabel} />
+      <LocationPicker key={savedKey} value={pickerValue} onChange={setPoint} fallbackLabel={fallbackLabel} />
       {showLocationConfirm(status, point, current) && (
         <button type="button" className="btn btn-primary min-h-11 w-full"
           disabled={busy || !point} onClick={() => point && onChoose(point)}>

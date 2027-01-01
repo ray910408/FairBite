@@ -47,7 +47,7 @@ it.each([
   new Function(inlineScript)()
   const app = stubEnv(stored, systemDark)
   theme.applyTheme()
-  const color = expected === 'dark' ? '#14110f' : '#f4efe4'
+  const color = expected === 'dark' ? '#141316' : '#f4efe4'
   expect(inline.result()).toEqual({ theme: expected, metas: [color, color] })
   expect(app.result()).toEqual(inline.result())
 })
